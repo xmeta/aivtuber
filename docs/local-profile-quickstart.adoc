@@ -77,7 +77,9 @@ sha256sum -c SHA256SUMS --ignore-missing     # must print: aivtuber-local-<versi
 ----
 ./aivtuber-setup local --dry-run        # Windows: .\aivtuber-setup.exe local --dry-run
 ----
-5. Run the setup once. The current default profile downloads about 4.6 GB (decimal GB, from the pinned sizes for one llama.cpp build, the LLM, VAD, STT, TTS archive and sample avatar). This excludes the release archive itself and optional models. Allow additional disk space for extracted libraries and models, starter audio, and runtime caches/logs; the free-space recommendation is headroom, not an exact installed size. The dry-run plan above lists the actual files and sizes for your selected profile. A slow download can be interrupted and run again: a finished file is kept, a half-finished one resumes.
+5. Run `./aivtuber-setup` (Windows: `.\aivtuber-setup.exe`) in your terminal to open the Japanese-first setup guide. Choose *ローカル / Local* with the arrow keys, then confirm to begin. Press Esc or Ctrl+C to cancel a prompt. You can also run `local` directly as shown below. Both paths print the licence duties and the start command when setup finishes.
++
+The current default profile downloads about 4.6 GB (decimal GB, from the pinned sizes for one llama.cpp build, the LLM, VAD, STT, TTS archive and sample avatar). This excludes the release archive itself and optional models. Allow additional disk space for extracted libraries and models, starter audio, and runtime caches/logs; the free-space recommendation is headroom, not an exact installed size. The dry-run plan above lists the actual files and sizes for your selected profile. A slow download can be interrupted and run again: a finished file is kept, a half-finished one resumes.
 +
 [source,sh]
 ----

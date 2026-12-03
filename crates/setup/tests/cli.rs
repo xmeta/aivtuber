@@ -76,7 +76,9 @@ fn help_lists_the_subcommands() {
     let o = run(&["--help"]);
     assert!(o.status.success());
     let t = text(&o);
-    assert!(t.contains("local") && t.contains("start"), "{t}");
+    for needle in ["local", "hybrid", "start", "guided setup"] {
+        assert!(t.contains(needle), "{needle} missing from: {t}");
+    }
     let o = run(&["local", "--help"]);
     let t = text(&o);
     for flag in [
@@ -92,6 +94,16 @@ fn help_lists_the_subcommands() {
     ] {
         assert!(t.contains(flag), "{flag} missing from: {t}");
     }
+}
+
+#[test]
+fn no_arguments_without_a_terminal_prints_cli_usage() {
+    let o = run(&[]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(o.stdout.is_empty(), "{}", text(&o));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("Usage: aivtuber-setup"), "{stderr}");
+    assert!(!stderr.contains("Choose a profile"), "{stderr}");
 }
 
 #[test]
