@@ -186,7 +186,7 @@ pub(crate) fn fixed_control_secret(name: &str) -> Result<[u8; 32], Box<dyn Error
     let value = env::var(name).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{name} is required when VTube Studio output is enabled"),
+            format!("{name} is required for local control"),
         )
     })?;
     let bytes = value.as_bytes();

@@ -6,7 +6,7 @@ use aivtuber_adaptation::{
 };
 use aivtuber_adapters::{
     AdapterClock, CaptionLanguage, LocalAvatarConfig, LocalAvatarHandle, LocalAvatarServer,
-    ObsScreenSource, ObsScreenshotRequest, ObsWebSocketAdapter, ObsWebSocketConfig,
+    ObsScreenSource, ObsScreenshotRequest, ObsWebSocketAdapter, ObsWebSocketConfig, PuruPuruBridge,
     ScreenDescriber, ScreenDescriberConfig, ScreenImageFormat, ScreenObservationProducer,
     ScreenProducerConfig, SecretString, SystemHostResolver, VTubeStudioAdapter, VTubeStudioConfig,
     verify_loopback_endpoint,
@@ -14,8 +14,8 @@ use aivtuber_adapters::{
 use aivtuber_app::{
     AdaptationRuntime, AvatarOutput, CompositionProfile, LocalAvatarOutput, NoopAvatarOutput,
     NoopStreamOutput, ObsProgramSceneSource, ObsStreamOutput, PanelService, PerceptionService,
-    PerceptionServiceConfig, ProducerWorker, RuntimeRetentionPolicy, SceneContextService,
-    StreamOutput, VtsAvatarOutput, VtsPlaybackConfig, panel_settings,
+    PerceptionServiceConfig, ProducerWorker, PuruPuruAvatarOutput, RuntimeRetentionPolicy,
+    SceneContextService, StreamOutput, VtsAvatarOutput, VtsPlaybackConfig, panel_settings,
 };
 use aivtuber_domain::{LocalControlIngress, MAX_OBS_SCENE_MAP_BYTES, ObsSceneMap};
 use aivtuber_runtime::PerceptionGovernorConfig;
@@ -60,7 +60,7 @@ pub(crate) fn build_adaptation_runtime(
     Ok(AdaptationRuntime::new(memory, engine))
 }
 
-/// `AIVTUBER_AVATAR_OUTPUT=local|vts|none`. Unset keeps the historical
+/// `AIVTUBER_AVATAR_OUTPUT=local|vts|purupuru|none`. Unset keeps the historical
 /// behavior (`AIVTUBER_VTS_ENABLED` selects VTube Studio, otherwise none).
 pub(crate) fn build_avatar_output(
     launch_url: &mut Option<String>,
@@ -71,9 +71,21 @@ pub(crate) fn build_avatar_output(
         Some("vts") => build_vts_avatar_output(true),
         Some("none") => Ok(Box::new(NoopAvatarOutput)),
         Some("local") => build_local_avatar_output(launch_url, server_handle),
-        Some(other) => {
-            Err(format!("AIVTUBER_AVATAR_OUTPUT must be local, vts or none (got {other:?})").into())
+        Some("purupuru") => {
+            let port = env_u64("AIVTUBER_PURUPURU_PORT", 8223)?;
+            let port =
+                u16::try_from(port).map_err(|_| "AIVTUBER_PURUPURU_PORT must be in 1..=65535")?;
+            let authority = runtime_avatar_authority()?;
+            let bridge = PuruPuruBridge::start(port)?;
+            let url = format!("http://127.0.0.1:{port}/?mode=obs&transparent=1");
+            eprintln!("PuruPuru PNGTuber OBS Browser Source URL: {url}");
+            *launch_url = Some(url);
+            Ok(Box::new(PuruPuruAvatarOutput::new(bridge, authority)))
         }
+        Some(other) => Err(format!(
+            "AIVTUBER_AVATAR_OUTPUT must be local, vts, purupuru or none (got {other:?})"
+        )
+        .into()),
     }
 }
 

@@ -262,6 +262,10 @@ pub trait AvatarOutput: Send {
     }
     fn execute(&mut self, command: &AvatarPlaybackCommand) -> Result<(), EngineError>;
 
+    /// Refreshes output protocols that decay sparse visemes while their audio
+    /// generation is still live. Called on the dispatch loop without I/O.
+    fn refresh_viseme(&mut self, _is_live: &dyn Fn(u64) -> bool) {}
+
     /// Whether an `Expression` can show a partial intensity. A hotkey-style
     /// output cannot, so the face settle sends it only the baseline step.
     fn graded_expression(&self) -> bool {
@@ -6159,6 +6163,11 @@ where
             }
         }
         self.pending_avatar.commands = keep;
+        let scheduler = self.performer.scheduler();
+        let muted = self.security.is_muted();
+        self.avatar.refresh_viseme(&|generation| {
+            !muted && command_not_cancelled(scheduler, generation, now_ms)
+        });
     }
 
     pub fn handle_control(
