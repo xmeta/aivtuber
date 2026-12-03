@@ -339,11 +339,16 @@ impl AvatarOutput for LocalAvatarOutput {
 pub struct PuruPuruAvatarOutput {
     bridge: PuruPuruBridge,
     authority: AuthenticatedControl,
+    mouth: Option<(u64, f64)>,
 }
 
 impl PuruPuruAvatarOutput {
     pub fn new(bridge: PuruPuruBridge, authority: AuthenticatedControl) -> Self {
-        Self { bridge, authority }
+        Self {
+            bridge,
+            authority,
+            mouth: None,
+        }
     }
 }
 
@@ -397,13 +402,33 @@ impl AvatarOutput for PuruPuruAvatarOutput {
                 parameters: BTreeMap::new(),
             },
         )?;
+        match motion {
+            PuruPuruMotion::Mouth(weight) => {
+                self.mouth = (weight > 0.0).then_some((crate::avatar_generation(command), weight));
+            }
+            PuruPuruMotion::Reset => self.mouth = None,
+            PuruPuruMotion::Gaze(_) => {}
+        }
         if self.bridge.submit(motion) {
             Ok(())
         } else {
+            self.mouth = None;
             Err(EngineError::new(
                 EngineErrorKind::Unavailable,
                 "PuruPuru OBS API is unavailable",
             ))
+        }
+    }
+
+    fn refresh_viseme(&mut self, is_live: &dyn Fn(u64) -> bool) {
+        let Some((generation, weight)) = self.mouth else {
+            return;
+        };
+        if !is_live(generation) {
+            self.mouth = None;
+            let _ = self.bridge.submit(PuruPuruMotion::Mouth(0.0));
+        } else if !self.bridge.submit(PuruPuruMotion::Mouth(weight)) {
+            self.mouth = None;
         }
     }
 
