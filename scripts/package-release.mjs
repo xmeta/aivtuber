@@ -185,6 +185,9 @@ function main() {
     // The local operation panel (#335) is a second page of the same build; the app
     // serves it from this directory (AIVTUBER_PANEL_PAGE_DIR defaults to it).
     if (!existsSync(join(rendererDist, "panel.html"))) fail(`panel page missing: ${rendererDist}/panel.html (the renderer build must include it)`);
+    for (const file of ["inochi_runtime.js", "inochi_runtime_bg.wasm", "THIRD-PARTY-LICENSES.html"]) {
+      if (!existsSync(join(rendererDist, "inochi-runtime", file))) fail(`Inochi2D runtime missing: ${file} (run renderer/inochi-runtime/build.mjs --notices)`);
+    }
     const pageDir = join(stage, "renderer", "local-avatar", "dist");
     cpSync(rendererDist, pageDir, { recursive: true });
     const stray = [];
@@ -192,7 +195,7 @@ function main() {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, entry.name);
         if (entry.isDirectory()) scan(p);
-        else if (/\.(vrm|gguf|onnx|bin)$/i.test(entry.name)) stray.push(p);
+        else if (/\.(vrm|gguf|onnx|bin|mavatar|inp|inx)(\.json)?$/i.test(entry.name)) stray.push(p);
       }
     };
     scan(pageDir);

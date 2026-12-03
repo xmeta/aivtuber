@@ -265,14 +265,47 @@ fn serve_static(
         return serve_active_model(stream, shared, path, query, head_only);
     }
     let token_ok = valid_query_token(query, &shared.token);
-    if is_mesh_archive(Path::new(path)) && !token_ok {
+    if is_private_avatar_asset(Path::new(path)) && !token_ok {
         return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
     }
     let Some(file) = resolve(shared.config.page_dir.as_deref(), path) else {
         return respond(stream, "404 Not Found", "text/plain", b"", head_only);
     };
-    if is_mesh_archive(&file) && !token_ok {
+    if is_private_avatar_asset(&file) && !token_ok {
         return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
+    }
+    if is_inochi_asset(Path::new(path)) || is_inochi_asset(&file) {
+        let cap = if is_inochi_profile(Path::new(path)) || is_inochi_profile(&file) {
+            32 * 1024
+        } else {
+            MAX_STATIC_BYTES
+        };
+        let Ok(handle) = fs::File::open(&file) else {
+            return respond(stream, "404 Not Found", "text/plain", b"", head_only);
+        };
+        let Ok(meta) = handle.metadata() else {
+            return respond(stream, "404 Not Found", "text/plain", b"", head_only);
+        };
+        let len = meta.len();
+        if len > cap {
+            return respond(
+                stream,
+                "413 Payload Too Large",
+                "text/plain",
+                b"",
+                head_only,
+            );
+        }
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {len}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n",
+            content_type(&file)
+        );
+        let _ = stream.write_all(header.as_bytes());
+        if !head_only {
+            let _ = std::io::copy(&mut handle.take(len), stream);
+        }
+        let _ = stream.flush();
+        return;
     }
     match fs::read(&file) {
         Ok(body) => {
@@ -297,6 +330,25 @@ fn serve_static(
 fn is_mesh_archive(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mavatar"))
+}
+
+fn is_inochi_profile(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".inp.json") || name.ends_with(".inx.json")
+        })
+}
+
+fn is_inochi_asset(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("inp") || ext.eq_ignore_ascii_case("inx"))
+        || is_inochi_profile(path)
+}
+
+fn is_private_avatar_asset(path: &Path) -> bool {
+    is_mesh_archive(path) || is_inochi_asset(path)
 }
 
 fn valid_query_token(query: &str, token: &str) -> bool {

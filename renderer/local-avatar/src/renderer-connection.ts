@@ -4,6 +4,8 @@ import { MAX_FRAME_BYTES, encodeRendererFrame } from "./protocol";
 
 export function connectRenderer(token: string, state: AvatarState, modelHash: string, profile: string) {
   let ws: WebSocket | null = null;
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const controller = new Controller({
     state,
     newEpoch: () => crypto.randomUUID(),
@@ -15,11 +17,12 @@ export function connectRenderer(token: string, state: AvatarState, modelHash: st
   });
 
   function connect(attempt: number): void {
+    if (stopped) return;
     const socket = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(token)}`);
     ws = socket;
-    socket.onopen = () => controller.onOpen();
+    socket.onopen = () => { if (!stopped) controller.onOpen(); };
     socket.onmessage = (event) => {
-      if (typeof event.data === "string" && event.data.length <= MAX_FRAME_BYTES) {
+      if (!stopped && typeof event.data === "string" && event.data.length <= MAX_FRAME_BYTES) {
         controller.onMessage(event.data);
       }
     };
@@ -27,10 +30,20 @@ export function connectRenderer(token: string, state: AvatarState, modelHash: st
       ws = null;
       const next = controller.isReady ? 0 : attempt + 1;
       controller.onClose();
-      setTimeout(() => connect(next), backoffMs(next));
+      if (!stopped) retry = setTimeout(() => connect(next), backoffMs(next));
     };
   }
 
   connect(0);
-  return { controller, isConnected: () => ws !== null && ws.readyState === WebSocket.OPEN };
+  return {
+    controller,
+    isConnected: () => ws !== null && ws.readyState === WebSocket.OPEN,
+    close: () => {
+      stopped = true;
+      clearTimeout(retry);
+      ws?.close();
+      ws = null;
+      controller.onClose();
+    },
+  };
 }

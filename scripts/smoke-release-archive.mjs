@@ -182,6 +182,9 @@ try {
     assert(existsSync(join(page, "index.html")), "renderer/local-avatar/dist/index.html missing");
     const assets = existsSync(join(page, "assets")) ? readdirSync(join(page, "assets")) : [];
     assert(assets.some((f) => f.endsWith(".js")), "renderer/local-avatar/dist/assets has no script bundle");
+    for (const file of ["inochi_runtime.js", "inochi_runtime_bg.wasm", "THIRD-PARTY-LICENSES.html"]) {
+      assert(existsSync(join(page, "inochi-runtime", file)), `Inochi2D runtime missing ${file}`);
+    }
   });
 
   check("operation panel page is present and loads only its own files", () => {

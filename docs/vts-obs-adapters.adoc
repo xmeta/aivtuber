@@ -170,6 +170,40 @@ AIVTUBER_LOCAL_AVATAR_MESH_MODEL=my-character.mavatar \
 
 You can also set `AIVTUBER_LOCAL_AVATAR_MESH_MODEL` in the local profile's environment file before starting it. The panel's avatar link and OBS URL include the selected model. Change that setting and restart to switch 2D models. Each capture uses the existing loopback token. The 2D runtime renders expressions, five speech mouth shapes, gaze and head gestures in a transparent canvas. It supplies breathing and small ambient movement during silence. Use `&idle=0` for a still base pose with host gestures and speech cues. Check the artwork license in the exported manifest before streaming.
 
+=== Inochi2D models (legacy `.inp` / `.inx`, #560)
+
+The optional Inochi2D adapter uses Inox2D 0.3.0 (BSD-2-Clause) compiled from a pinned source revision to WebAssembly. The VRM and Mesh Avatar Studio adapters remain independently loaded; all three receive the same `local-avatar/1` commands, including scheduled speech visemes. No native Inochi2D application or runtime CDN is required.
+
+Release archives contain the WASM and its JavaScript glue and license notices. When building from source, first build the Vite bundle, then run the following from the repository root (Rust version from `rust-toolchain.toml`, Node and Bun required):
+
+[source,sh]
+----
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.114 --locked
+cargo install cargo-about --version 0.9.3 --locked --features cli
+node renderer/inochi-runtime/build.mjs --notices
+cp /path/to/character.inx renderer/local-avatar/dist/character.inx
+# Optional: copy an operator-authored character.inx.json mapping beside it.
+AIVTUBER_AVATAR_OUTPUT=local \
+AIVTUBER_LOCAL_AVATAR_PAGE_DIR=renderer/local-avatar/dist \
+AIVTUBER_LOCAL_AVATAR_INOCHI_MODEL=character.inx \
+  cargo run --locked -p aivtuber-app
+----
+
+Do not set `AIVTUBER_LOCAL_AVATAR_MESH_MODEL` at the same time. Use a single ASCII filename inside the served directory (letters, digits, dots, hyphens, underscores; lowercase extension). The operation panel copies the model-specific OBS URL. To switch models or formats, change the environment setting and restart, then copy the new URL (the previous token is invalid). The panel's live model-library selection remains VRM-only. The browser also supports selecting a served model in the launch URL; navigation tears down the previous renderer and connection. Model files and mapping sidecars require the per-launch token.
+
+==== Rig mapping
+
+Inochi2D parameter names and ranges are model-specific. The adapter discovers them from the model and uses exact-name defaults only. To override, place `character.inx.json` next to `character.inx` (similarly for `.inp`). See `renderer/local-avatar/smoke/aka-profile.json` for a working configuration for Aka. A binding selects a parameter, axis (0 = x, 1 = y), and signed scale relative to the model default; results are clamped to declared ranges. Unmapped channels do not alter the rig. With `&debug=1`, inspect `window.__avatarDebug.snapshot()` and the console for parameter descriptors and missing bindings. Use `&idle=0` to disable procedural blink, breathing and gaze movement while calibrating. Invalid mappings cause a visible load error, not a silent switch to another format.
+
+==== Supported subset and verification
+
+The pinned Inox2D parser handles the legacy `TRNSRTS` container; `.inp` and `.inx` are accepted only with that signature. INP2, unsupported node types, nested composites, unsupported mask graphs, BC7 and grayscale TGA textures are rejected. PNG and truecolor TGA are supported. Limits include 64 MiB model, 32 KiB mapping, 512 parameters, 4096 nodes and 32 million decoded texture pixels. Embedded animation clips, physics simulation and upstream-unimplemented opacity bindings are not supported by this adapter. Expressions, five mouth shapes, gaze, gestures and reset are driven by the host, with optional renderer-local idle motion. Missing rig controls remain neutral; a rendered-frame acknowledgement does not certify that an unmapped semantic action was visible.
+
+WebGL2 with alpha, stencil and `EXT_color_buffer_float` / `OES_texture_float_linear` is required. Failure to initialize or draw stops the Inochi2D connection and shows an error; other renderer types are unaffected. The integration is verified with the actual Rust host and headless Edge/SwiftShader using Aka, including transparent corners, visible model pixels, mouth/face/gaze/gesture state, reset, reload and a subsequent VRM connection. Actual OBS CEF and physical audio-to-display latency remain unverified. For a live check, use the panel's copied URL in an OBS Browser Source (1280 x 720, transparent CSS, hardware acceleration enabled), speak through the local runtime, verify visible vowel/mouth changes and neutral reset, hide/show or reload the source, and verify that no old gesture or mouth state replays. Compare recorded audio and mouth motion if measuring latency.
+
+The test-only Aka artwork is by seagetch, adapted by AITuber OnAir, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). See https://github.com/shinshin86/aituber-onair/blob/7bd62b50f6e824b96fe49d93aafc1970f4608982/packages/core/examples/react-inochi2d-app/public/inochi2d/models/Aka.ATTRIBUTION.md[attribution]. The sample is SHA-256 checked against `packaging/local-profile-pins.json` and not shipped. Check your own artwork's rights before streaming.
+
 === Idle layer (renderer-local)
 
 So the avatar does not stand frozen between commands, the page adds a procedural idle layer (`renderer/local-avatar/src/idle.ts`, issue #383): a natural rest pose (arms close to the body, slightly bent forearms) instead of the stiff A-pose, breathing, slow weight-shift sway, small head drift, seeded irregular blinks (some double, each a smooth 120-180 ms close/open) and micro eye saccades of at most 2 degrees, plus a small extra head/chest motion while visemes are active. It is renderer-private presentation: not host state, not sent on the wire, not replay-relevant, and a pure function of the page's animation clock and a fixed seed (no wall clock, no `Math.random`). It is additive and bounded under the host-commanded state: expressions, visemes, gaze and gestures always apply, and the idle blink is scaled down while a host expression such as `joy`, `calm` or `sadness` already narrows the eyes. VRMA clip playback is still out of scope (ADR-0003).
@@ -203,6 +237,7 @@ Run it locally (system Edge shown; omit `SMOKE_BROWSER_CHANNEL` to use Playwrigh
 [source,sh]
 ----
 cd renderer/local-avatar && bun install --frozen-lockfile && bun run build && cd ../..
+node renderer/inochi-runtime/build.mjs  # requires the pinned WASM tools above
 cargo build --locked -p aivtuber-app --example local_avatar_smoke
 cd renderer/local-avatar
 SMOKE_BROWSER_CHANNEL=msedge node smoke/smoke.mjs --bin ../../target/debug/examples/local_avatar_smoke

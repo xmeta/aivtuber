@@ -17,7 +17,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
-import { DEFAULT_MESH_MODEL_PATH, MESH_MODEL, MODEL, ensureModel } from "./fetch-model.mjs";
+import { DEFAULT_INOCHI_MODEL_PATH, DEFAULT_MESH_MODEL_PATH, INOCHI_MODEL, MESH_MODEL, MODEL, ensureModel } from "./fetch-model.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -107,6 +107,9 @@ const pageDir = mkdtempSync(join(tmpdir(), "local-avatar-smoke-"));
 cpSync(dist, pageDir, { recursive: true });
 copyFileSync(await ensureModel(), join(pageDir, "model.vrm"));
 copyFileSync(await ensureModel(DEFAULT_MESH_MODEL_PATH, MESH_MODEL), join(pageDir, "model.mavatar"));
+copyFileSync(await ensureModel(DEFAULT_INOCHI_MODEL_PATH, INOCHI_MODEL), join(pageDir, "aka.inx"));
+copyFileSync(join(here, "aka-profile.json"), join(pageDir, "aka.inx.json"));
+writeFileSync(join(pageDir, "broken.inp"), "not a puppet");
 
 const host = spawn(bin, ["--page-dir", pageDir], { stdio: ["pipe", "pipe", "inherit"] });
 const replies = [];
@@ -263,7 +266,54 @@ try {
   await run("2D gaze", cmd("gaze", { target: "away" }), (s) => s.parameters.gazeX > 0.9);
   await run("2D reset", cmd("reset"), (s) => s.parameters.mouthOpen === 0 && s.parameters.browY === 0 && Math.abs(s.parameters.gazeX) < 0.1);
 
+  // 6. Real Inochi2D puppet through the same host; idle is disabled for
+  // exact reset/motion checks. The next session must not replay commands.
+  launchUrl.searchParams.set("model", "aka.inx");
+  launchUrl.searchParams.set("idle", "0");
+  await page.goto(launchUrl.toString());
+  await until(async () => {
+    const s = await snap();
+    return s?.profile === "inochi2d@1" && s.ready;
+  }, "Inochi2D avatar ready");
+  check("Inochi2D model hash", (await snap()).modelHash === INOCHI_MODEL.sha256);
+  const inochiPng = await page.screenshot({ omitBackground: true });
+  writeFileSync(join(outDir, "inochi.png"), inochiPng);
+  const inochiImage = analyze(inochiPng);
+  check("Inochi2D transparent canvas", inochiImage.corners.every(v => v === 0) && inochiImage.middleOpaque > 2000,
+    JSON.stringify(inochiImage));
+  await run("Inochi2D expression", cmd("expression", {preset:"surprise",intensity:1}), s => s.parameters["Brow:: Left:: Lift"][0] > 0.8);
+  await run("Inochi2D vowel", cmd("viseme", {viseme:"oh",weight:0.8}), s =>
+    near(s.parameters["Mouth:: Shape"][1],0.4) && near(s.parameters["Mouth:: Width"][0],0.48));
+  writeFileSync(join(outDir, "inochi-speaking.png"), await page.screenshot({omitBackground:true}));
+  await run("Inochi2D gaze", cmd("gaze", {target:"away"}), s => s.parameters["Eye:: Left:: Move"][0] > 0.9);
+  await run("Inochi2D gesture", cmd("gesture", {preset:"nod",amplitude:1}), s => Math.abs(s.parameters["Head:: Yaw-Pitch"][1] - 10/90) > 0.05);
+  await run("Inochi2D reset", cmd("reset"), s =>
+    s.parameters["Mouth:: Shape"][1] === 1 && s.parameters["Brow:: Left:: Lift"][0] === 0 &&
+    s.parameters["Eye:: Left:: Move"][0] === 0 && s.parameters["Head:: Yaw-Pitch"][1] === 0);
+  const inochiEpoch = (await snap()).epoch;
+  await page.reload();
+  await until(async () => {
+    const s = await snap();
+    return s?.ready && s.epoch !== inochiEpoch && s.parameters["Mouth:: Shape"][1] === 1;
+  }, "Inochi2D reload starts neutral");
+  await until(ackedAll, "Inochi2D reload reset acknowledged");
+  launchUrl.searchParams.delete("idle");
+  await page.goto(launchUrl.toString());
+  await until(async () => {
+    const s = await snap();
+    return s?.ready && s.parameters["Breath"][0] > 0.1;
+  }, "Inochi2D idle breathing");
+  check("Inochi2D idle breathing", true);
+
   check("no page errors or CSP violations", problems.length === 0, [...new Set(problems)].slice(0, 5).join(" | "));
+  // An unsupported model must not become ready or prevent a later VRM load.
+  launchUrl.searchParams.set("model", "broken.inp");
+  await page.goto(launchUrl.toString());
+  await page.locator("#inochi-problem").waitFor();
+  check("unsupported Inochi2D model refuses readiness", !(await snap())?.ready);
+  launchUrl.searchParams.delete("model");
+  await page.goto(launchUrl.toString());
+  await until(async () => (await snap())?.ready, "VRM ready after failed Inochi2D load");
   exitCode = failures.length === 0 ? 0 : 1;
 } catch (error) {
   check("smoke run completed", false, String(error?.stack ?? error));

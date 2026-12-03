@@ -489,6 +489,9 @@ fn listens_on_loopback_only_and_serves_static_pages_safely() {
     std::fs::write(dir.join("index.html"), "<!doctype html><title>t</title>").expect("index");
     std::fs::write(dir.join("panel.html"), "<title>panel</title>").expect("panel");
     std::fs::write(dir.join("local.mavatar"), "2D model fixture").expect("model");
+    std::fs::write(dir.join("local.inx"), "Inochi model fixture").expect("model");
+    std::fs::write(dir.join("local.inx.json"), "{}").expect("profile");
+    std::fs::write(dir.join("too-large.inp.json"), vec![b' '; 32769]).expect("large profile");
     std::fs::create_dir_all(dir.join("assets")).expect("assets");
     std::fs::write(dir.join("assets").join("panel-abc.js"), "1").expect("panel js");
     std::fs::write(dir.join("assets").join("index-abc.js"), "2").expect("index js");
@@ -536,6 +539,26 @@ fn listens_on_loopback_only_and_serves_static_pages_safely() {
     let archive = get(&format!("/local.mavatar?token={}", server.token()), &host);
     assert!(archive.starts_with("HTTP/1.1 200"));
     assert!(archive.ends_with("2D model fixture"));
+    for path in [
+        "/local.inx",
+        "/local.inx.json",
+        "/missing.inp",
+        "/too-large.inp.json",
+    ] {
+        assert!(get(path, &host).starts_with("HTTP/1.1 403"));
+    }
+    assert!(
+        get(&format!("/local.inx?token={}", server.token()), &host)
+            .ends_with("Inochi model fixture")
+    );
+    assert!(get(&format!("/local.inx.json?token={}", server.token()), &host).ends_with("{}"));
+    assert!(
+        get(
+            &format!("/too-large.inp.json?token={}", server.token()),
+            &host
+        )
+        .starts_with("HTTP/1.1 413")
+    );
     // DNS-rebinding guard: a foreign Host header is refused.
     assert!(get("/", "evil.example").starts_with("HTTP/1.1 403"));
 
