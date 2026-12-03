@@ -1,10 +1,8 @@
 // Unit tests for the operation panel's pure logic (issue #335).
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { copyText, OBS_COPY_DONE, OBS_COPY_MANUAL } from "../src/obs-clipboard";
 import {
-  copyText,
-  OBS_COPY_DONE,
-  OBS_COPY_MANUAL,
   AVATAR_WARNING_TEXT,
   CHAT_PLATFORMS,
   MAX_VRM_BYTES,
@@ -2068,9 +2066,11 @@ describe("OBS avatar URL copy (#458)", () => {
   test("the panel page has the button and the OBS hint", () => {
     const html = readFileSync(new URL("../panel.html", import.meta.url), "utf8");
     expect(html).toContain('id="obs-url-copy"');
+    expect(html).toContain('id="obs-framing-link"');
     expect(html).toContain("OBS 用の URL をコピー");
     expect(html).toContain("非表示のときにソースをシャットダウン");
     expect(html).toContain("他のタブ");
+    expect(html).toContain("構図調整のプレビューは同時に開けます");
     expect(html).toMatch(/id="obs-url-field"[^>]*readonly/);
   });
 });
