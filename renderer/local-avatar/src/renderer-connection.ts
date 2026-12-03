@@ -2,6 +2,11 @@ import type { AvatarState } from "./avatar-state";
 import { Controller, backoffMs } from "./controller";
 import { MAX_FRAME_BYTES, encodeRendererFrame } from "./protocol";
 
+let selectionRevision: number | undefined;
+export function bindSelectionRevision(revision: number | undefined): void {
+  selectionRevision = revision;
+}
+
 export function connectRenderer(token: string, state: AvatarState, modelHash: string, profile: string) {
   let ws: WebSocket | null = null;
   let stopped = false;
@@ -18,7 +23,8 @@ export function connectRenderer(token: string, state: AvatarState, modelHash: st
 
   function connect(attempt: number): void {
     if (stopped) return;
-    const socket = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(token)}`);
+    const revision = selectionRevision === undefined ? "" : `&revision=${selectionRevision}`;
+    const socket = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(token)}${revision}`);
     ws = socket;
     socket.onopen = () => { if (!stopped) controller.onOpen(); };
     socket.onmessage = (event) => {
@@ -26,11 +32,13 @@ export function connectRenderer(token: string, state: AvatarState, modelHash: st
         controller.onMessage(event.data);
       }
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       ws = null;
       const next = controller.isReady ? 0 : attempt + 1;
       controller.onClose();
-      if (!stopped) retry = setTimeout(() => connect(next), backoffMs(next));
+      if (!stopped && !(selectionRevision !== undefined && event.code === 4001)) {
+        retry = setTimeout(() => connect(next), backoffMs(next));
+      }
     };
   }
 
@@ -39,9 +47,13 @@ export function connectRenderer(token: string, state: AvatarState, modelHash: st
     controller,
     isConnected: () => ws !== null && ws.readyState === WebSocket.OPEN,
     close: () => {
+      if (stopped) return;
       stopped = true;
       clearTimeout(retry);
-      ws?.close();
+      if (ws) {
+        ws.onopen = ws.onmessage = ws.onclose = null;
+        ws.close();
+      }
       ws = null;
       controller.onClose();
     },

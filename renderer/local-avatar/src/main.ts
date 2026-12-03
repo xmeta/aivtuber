@@ -24,14 +24,11 @@ import { showAvatarProblem } from "./page-problem";
 import { EXPRESSIONS, GAZE_ANGLES, PROFILE_ID, VISEME_EXPRESSIONS } from "./profile";
 import { connectRenderer } from "./renderer-connection";
 import {
-  RELOAD_POLL_MS,
   MAX_MODEL_BYTES,
-  activeIdUrl,
   activeModelUrl,
   modelIdFromHeader,
   MODEL_ID_HEADER,
   sha256Hex,
-  shouldReload,
   tokenProblem,
   tokenProblemMessage,
   TokenRejectedError,
@@ -96,6 +93,31 @@ let connection: ReturnType<typeof connectRenderer> | null = null;
 let frameCount = 0;
 let animClockS = 0; // animation clock advanced by frame deltas, not wall time
 let lastTickMs: number | null = null;
+let stopped = false;
+let raf = 0;
+const abort = new AbortController();
+
+function stop(): void {
+  if (stopped) return;
+  stopped = true;
+  abort.abort();
+  cancelAnimationFrame(raf);
+  connection?.close();
+  window.removeEventListener("resize", fitViewport);
+  window.removeEventListener("pagehide", stop);
+  renderer.domElement.removeEventListener("webglcontextlost", lost);
+  try { if (vrm) VRMUtils.deepDispose(vrm.scene); } catch { /* continue cleanup */ }
+  try { renderer.dispose(); } catch { /* continue cleanup */ }
+  try { renderer.forceContextLoss(); } catch { /* already lost */ }
+  renderer.domElement.remove();
+}
+function fail(): void {
+  stop();
+  showAvatarProblem("vrm-problem", "VRMを表示できません。操作パネルから別のモデルを選択してください。");
+}
+function lost(event: Event): void { event.preventDefault(); fail(); }
+window.addEventListener("pagehide", stop, { once: true });
+renderer.domElement.addEventListener("webglcontextlost", lost);
 
 function applyToModel(model: VRM, dt: number): void {
   // Renderer-private idle layer (src/idle.ts): additive under host state.
@@ -134,16 +156,20 @@ function applyToModel(model: VRM, dt: number): void {
 }
 
 function tick(nowMs: number): void {
-  requestAnimationFrame(tick);
+  if (stopped) return;
   if (vrm === null) return;
-  const dt = lastTickMs === null ? 0 : Math.min(MAX_STEP_S, Math.max(0, (nowMs - lastTickMs) / 1000));
-  lastTickMs = nowMs;
-  animClockS += dt;
-  state.step(dt);
-  applyToModel(vrm, dt);
-  renderer.render(scene, camera);
-  frameCount += 1;
-  connection?.controller.onFrameRendered();
+  try {
+    const dt = lastTickMs === null ? 0 : Math.min(MAX_STEP_S, Math.max(0, (nowMs - lastTickMs) / 1000));
+    lastTickMs = nowMs;
+    animClockS += dt;
+    state.step(dt);
+    applyToModel(vrm, dt);
+    renderer.render(scene, camera);
+    if (renderer.getContext().isContextLost()) throw new Error("WebGL context lost");
+    frameCount += 1;
+    connection?.controller.onFrameRendered();
+    raf = requestAnimationFrame(tick);
+  } catch { fail(); }
 }
 
 // ---- boot -----------------------------------------------------------------
@@ -169,7 +195,7 @@ interface FetchedModel {
 async function fetchModel(fallback: boolean): Promise<FetchedModel> {
   const explicit = params.get("model");
   const url = explicit !== null ? resolveModelUrl(explicit).toString() : activeModelUrl(token, fallback);
-  const response = await fetch(url, { credentials: "omit", cache: "no-store" });
+  const response = await fetch(url, { credentials: "omit", cache: "no-store", signal:abort.signal });
   if (response.status === 403 && explicit === null) throw new TokenRejectedError();
   if (!response.ok) throw new Error(`model fetch failed: HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
@@ -186,27 +212,11 @@ async function parseVrm(fetched: FetchedModel): Promise<VRM> {
   loader.register((parser) => new VRMLoaderPlugin(parser));
   const gltf = await loader.parseAsync(fetched.bytes, fetched.base);
   const loaded = gltf.userData["vrm"] as VRM | undefined;
-  if (loaded === undefined) throw new Error("file is not a VRM model");
+  if (loaded === undefined) {
+    VRMUtils.deepDispose(gltf.scene);
+    throw new Error("file is not a VRM model");
+  }
   return loaded;
-}
-
-/**
- * Reloads the page when the host's active model changes (the operator chose
- * another in the panel). One small authenticated request per interval; a failed
- * or malformed answer does nothing.
- */
-function watchActiveModel(baseline: string | null): void {
-  if (baseline === null || params.get("model") !== null) return;
-  setInterval(() => {
-    fetch(activeIdUrl(token), { credentials: "omit", cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((body: unknown) => {
-        if (shouldReload(baseline, body)) location.reload();
-      })
-      .catch(() => {
-        // the host is restarting or busy; the next poll tries again
-      });
-  }, RELOAD_POLL_MS);
 }
 
 /** Visible, secret-free explanation on the page itself (OBS has no console). */
@@ -217,6 +227,7 @@ function showTokenProblem(problem: TokenProblem): void {
 async function boot(): Promise<void> {
   const problem = tokenProblem(token);
   if (problem !== null) {
+    stop();
     showTokenProblem(problem);
     return;
   }
@@ -236,6 +247,7 @@ async function boot(): Promise<void> {
     loaded = await parseVrm(fetched);
   }
   const modelHash = await sha256Hex(fetched.bytes);
+  if (stopped) { VRMUtils.deepDispose(loaded.scene); return; }
   VRMUtils.rotateVRM0(loaded);
   if (loaded.lookAt) loaded.lookAt.target = gazeTarget;
   scene.add(loaded.scene);
@@ -244,8 +256,7 @@ async function boot(): Promise<void> {
 
   connection = connectRenderer(token, state, modelHash, PROFILE_ID);
   if (debug) installDebugHook(loaded, modelHash);
-  requestAnimationFrame(tick);
-  watchActiveModel(fetched.activeId);
+  raf = requestAnimationFrame(tick);
 }
 
 function installDebugHook(model: VRM, modelHash: string): void {
@@ -281,11 +292,14 @@ function installDebugHook(model: VRM, modelHash: string): void {
 }
 
 boot().catch((error: unknown) => {
+  if (stopped) return;
+  stop();
   if (error instanceof TokenRejectedError) {
     showTokenProblem("rejected");
     return;
   }
   // No connection is attempted without a rendered model, so the host keeps
   // reporting `disconnected` rather than a renderer that cannot draw.
-  console.error("[local-avatar] boot failed:", error);
+  console.error("[local-avatar] boot failed", error instanceof Error ? error.name : "Error");
+  showAvatarProblem("vrm-problem", "VRMを表示できません。操作パネルから別のモデルを選択してください。");
 });

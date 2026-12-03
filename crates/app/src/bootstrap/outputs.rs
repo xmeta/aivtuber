@@ -126,16 +126,17 @@ pub(crate) fn build_local_avatar_output(
     let server = LocalAvatarServer::start(config)?;
     // Kept for the avatar choice (#362): it tells the server which model to
     // serve; the handle is not authority for anything else.
-    if mesh_model.is_none() && inochi_model.is_none() {
-        *server_handle = Some((server.handle(), page_dir));
-    }
-    let output = LocalAvatarOutput::new(server, runtime_avatar_authority()?);
-    let mut url = output.launch_url();
+    let handle = server.handle();
     if let Some(name) = mesh_model.or(inochi_model) {
-        // Validated above as URL-safe ASCII in a single path component.
-        url.push_str("&model=");
-        url.push_str(&name);
+        let model = page_dir
+            .as_deref()
+            .and_then(|root| aivtuber_app::inspect_local_model(root, &name))
+            .ok_or("unsupported or unreadable local 2D model")?;
+        handle.set_active_local_model(&model.name, &model.hash);
     }
+    *server_handle = Some((handle, page_dir));
+    let output = LocalAvatarOutput::new(server, runtime_avatar_authority()?);
+    let url = output.launch_url();
     // Deliberate operator console output: the launch URL carries the
     // per-launch secret and is the only way to hand it to OBS. Do not capture
     // stderr into shared logs.

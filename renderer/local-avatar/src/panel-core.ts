@@ -1696,6 +1696,7 @@ export interface AvatarState {
   credit: string | null;
   sample: AvatarModel | null;
   models: AvatarModel[];
+  local_models?: {choice:string; name:string; hash:string; size:number}[];
   pending: AvatarModel | null;
   max_models: number;
   max_upload_bytes: number;
@@ -1827,12 +1828,25 @@ export function parseAvatarState(value: unknown): AvatarState | null {
     if (model === null || models.some((m) => m.id === model.id)) return null;
     models.push(model);
   }
+  const local_models: NonNullable<AvatarState["local_models"]> = [];
+  const local = v.local_models ?? [];
+  if (!Array.isArray(local) || local.length > 8) return null;
+  for (const item of local) {
+    if (!item || typeof item !== "object" || typeof item.choice !== "string" || !HASH64.test(item.choice) ||
+        typeof item.hash !== "string" || !HASH64.test(item.hash) ||
+        typeof item.name !== "string" || item.name.length > 128 || /[^A-Za-z0-9._-]/.test(item.name) ||
+        !/^[A-Za-z0-9._-]+\.(inp|inx|mavatar)$/.test(item.name) ||
+        !count(item.size) || item.size > MAX_VRM_BYTES ||
+        local_models.some(m=>m.choice===item.choice) || models.some(m=>m.id===item.choice)) return null;
+    local_models.push({choice:item.choice,hash:item.hash,name:item.name,size:item.size});
+  }
   return {
     active: v.active,
     active_id: (v.active_id as string | null) ?? null,
     credit,
     sample,
     models,
+    local_models,
     pending,
     max_models: v.max_models,
     max_upload_bytes: v.max_upload_bytes,
@@ -2010,6 +2024,12 @@ export function avatarView(state: PanelState | null): AvatarView | null {
     });
   }
   const activeModel = a.active === "sample" ? a.sample : (a.models.find((m) => m.id === a.active) ?? null);
+  const activeLocal = a.local_models?.find(m => m.choice === a.active);
+  for (const m of a.local_models ?? []) {
+    choices.push({id:m.choice,label:`${m.name} (${formatMiB(m.size)})`,
+      active:a.active===m.choice,deletable:false,
+      warnings:["ローカルモデル: 配布元の利用条件を確認してください"]});
+  }
   const pending: AvatarPendingView | null =
     a.pending === null
       ? null
@@ -2027,7 +2047,7 @@ export function avatarView(state: PanelState | null): AvatarView | null {
   const mismatch = a.renderer_model !== null && a.active_id !== null && a.renderer_model !== a.active_id;
   return {
     summary:
-      activeModel === null
+      activeLocal ? `使用中: ${activeLocal.name}` : activeModel === null
         ? "使用中: (モデルがありません。VRMファイルを追加してください)"
         : `使用中: ${a.active === "sample" ? "サンプル — " : ""}${activeModel.name ?? "(名前なし)"}`,
     health: failure === null && !isRestrictive(activeModel?.warnings ?? []) ? "ok" : "warn",

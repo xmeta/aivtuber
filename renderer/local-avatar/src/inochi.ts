@@ -88,7 +88,9 @@ export async function startInochiRenderer(params: URLSearchParams): Promise<void
     try { renderer?.free(); } catch { /* a trapped WASM instance may not be usable */ }
     // Also release a context allocated by a constructor that threw, or by a
     // trapped WASM instance whose destructor could not finish.
-    try { canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext(); } catch { /* context unavailable */ }
+    if (canvas.isConnected) {
+      try { canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext(); } catch { /* context unavailable */ }
+    }
     renderer = undefined;
     canvas.remove();
   }

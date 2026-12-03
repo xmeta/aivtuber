@@ -1,4 +1,4 @@
-//! The VRM avatar choice for the `local` profile (issue #362).
+//! The avatar choice for the `local` profile (issues #362, #560).
 //!
 //! The operator uploads a `.vrm` in the operation panel, reads the licence the
 //! file declares, confirms, and the avatar page switches to it live. This module
@@ -13,9 +13,9 @@
 //!   what the avatar page will be served. The renderer page is the second
 //!   parser; nothing here makes a model safe for it, so the threat model lists
 //!   it as a parser of untrusted input.
-//! * **Names, never paths.** A model is named by its SHA-256 (or `sample`).
-//!   Every path here is built from the hash and the directories the launcher
-//!   gave: a request cannot name a file.
+//! * **Names, never paths.** A stored VRM is named by its SHA-256 (or `sample`).
+//!   Operator-installed 2D files are discovered at startup and named by opaque
+//!   choice ids, independent of the content hash. A request cannot name a file.
 //! * **Candidate, then active.** An upload becomes the single *pending*
 //!   candidate (`pending/<hash>.vrm`) with its licence summary. Only an
 //!   authenticated `confirm` (the operator has read the licence) moves it into
@@ -31,9 +31,9 @@
 //!   stop and mute. Audit details hold the model name (bounded, untrusted text)
 //!   and the content hash, never file bytes.
 //!
-//! Nothing here blocks the composition loop beyond small file operations (a
-//! rename, a header read): the upload's 64 MiB is streamed on the panel's
-//! connection thread.
+//! VRM uploads are streamed on the panel connection thread. Local 2D selection
+//! rechecks the selected regular file and hashes at most 64 MiB on the
+//! composition thread; use locally installed files, not slow network mounts.
 
 use crate::voice_control::write_atomic;
 use aivtuber_adapters::LocalAvatarHandle;
@@ -48,6 +48,8 @@ pub const AVATAR_SETTINGS_VAR: &str = "AIVTUBER_AVATAR_SETTINGS";
 pub const AVATAR_DIR_VAR: &str = "AIVTUBER_AVATAR_DIR";
 /// Most uploaded models kept (the sample is extra).
 pub const MAX_STORED_MODELS: usize = 5;
+/// Operator-installed, read-only 2D choices, discovered once at startup.
+pub const MAX_LOCAL_MODELS: usize = 8;
 /// The choice that means the model shipped with the page.
 pub const SAMPLE_ID: &str = "sample";
 const SETTINGS_SCHEMA: &str = "local-avatar-settings/1";
@@ -121,10 +123,10 @@ impl AvatarModelInfo {
 }
 
 /// The avatar choice for the operator surfaces. Bounded: at most
-/// [`MAX_STORED_MODELS`] + 2 models, each with bounded text.
+/// [`MAX_STORED_MODELS`] + [`MAX_LOCAL_MODELS`] + 2 models, each with bounded text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AvatarStatus {
-    /// `sample`, or the hash of the active stored model.
+    /// `sample`, a stored model hash, or an opaque local choice id.
     pub active: String,
     /// The hash of the file the avatar page is told to show.
     pub active_id: Option<String>,
@@ -132,6 +134,8 @@ pub struct AvatarStatus {
     pub credit: Option<String>,
     pub sample: Option<AvatarModelInfo>,
     pub models: Vec<AvatarModelInfo>,
+    #[serde(default)]
+    pub local_models: Vec<LocalModel>,
     /// The uploaded model waiting for the operator's confirmation.
     pub pending: Option<AvatarModelInfo>,
     pub max_models: usize,
@@ -147,6 +151,17 @@ pub struct AvatarStatus {
 enum Choice {
     Sample,
     Stored(String),
+    Local(String),
+}
+
+/// The opaque choice id is distinct from the file hash: identical puppets
+/// with differently named mapping sidecars remain distinct choices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalModel {
+    pub choice: String,
+    pub name: String,
+    pub hash: String,
+    pub size: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,6 +181,7 @@ pub struct AvatarController {
     recent: Vec<String>,
     sample: Option<AvatarModelInfo>,
     models: Vec<AvatarModelInfo>,
+    local_models: Vec<LocalModel>,
     pending: Option<AvatarModelInfo>,
     last_error: Option<String>,
     save_error: Option<String>,
@@ -211,6 +227,70 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         hasher.update(&buffer[..n]);
     }
     Ok(hex(&hasher.finalize()))
+}
+
+/// Read only operator-installed regular files inside the page root. A bounded
+/// header check is not a full decoder: the browser still validates the rig.
+pub fn inspect_local_model(root: &Path, name: &str) -> Option<LocalModel> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if name.len() > 128
+        || stem.is_empty()
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        || !matches!(extension, "inp" | "inx" | "mavatar")
+    {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let path = root.join(name);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file()
+        || metadata.len() > MAX_VRM_BYTES
+        || !path.canonicalize().ok()?.starts_with(&root)
+    {
+        return None;
+    }
+    let mut file = fs::File::open(&path).ok()?;
+    let mut head = [0; 8];
+    file.read_exact(&mut head).ok()?;
+    if if extension == "mavatar" {
+        &head[..4] != b"PK\x03\x04"
+    } else {
+        &head != b"TRNSRTS\0"
+    } {
+        return None;
+    }
+    Some(LocalModel {
+        choice: hex(&Sha256::digest(
+            format!("local-avatar-file:{name}").as_bytes(),
+        )),
+        name: name.to_owned(),
+        hash: sha256_file(&path).ok()?,
+        size: metadata.len(),
+    })
+}
+
+fn discover_local_models(handle: &LocalAvatarHandle) -> Vec<LocalModel> {
+    let Some(root) = handle.page_dir() else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .take(SCAN_LIMIT)
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    if let Some(name) = handle.active_local_name() {
+        names.retain(|n| n != &name);
+        names.insert(0, name);
+    }
+    names
+        .iter()
+        .filter_map(|name| inspect_local_model(root, name))
+        .take(MAX_LOCAL_MODELS)
+        .collect()
 }
 
 /// Deletes the regular files in `dir` (bounded); a directory is left alone.
@@ -299,8 +379,21 @@ impl AvatarController {
             let id = sha256_file(path).ok()?;
             Some(AvatarModelInfo::new(id, size, vrm::inspect_file(path).ok()))
         });
+        let local_models = discover_local_models(&handle);
         let (mut active, recent) =
             read_settings(&env.settings).unwrap_or((Choice::Sample, Vec::new()));
+        if let Choice::Stored(id) = &active
+            && local_models.iter().any(|m| &m.choice == id)
+        {
+            active = Choice::Local(id.clone());
+        }
+        // Explicit startup configuration takes precedence over saved choice.
+        if let Some(model) = handle
+            .active_local_name()
+            .and_then(|name| local_models.iter().find(|m| m.name == name))
+        {
+            active = Choice::Local(model.choice.clone());
+        }
         if let Choice::Stored(hash) = &active
             && !models.iter().any(|m| &m.id == hash)
         {
@@ -317,6 +410,7 @@ impl AvatarController {
             recent,
             sample,
             models,
+            local_models,
             pending: None,
             last_error: None,
             save_error: None,
@@ -333,6 +427,13 @@ impl AvatarController {
 
     /// The active model, for the startup disclosure line.
     pub fn active_summary(&self) -> String {
+        if let Some(model) = self.active_local() {
+            return format!(
+                "{} (sha256 {}; check artwork licence)",
+                model.name,
+                short(&model.hash)
+            );
+        }
         match self.active_info() {
             Some(info) => format!(
                 "{} (sha256 {}){}",
@@ -352,6 +453,14 @@ impl AvatarController {
         match &self.active {
             Choice::Sample => self.sample.as_ref(),
             Choice::Stored(hash) => self.models.iter().find(|m| &m.id == hash),
+            Choice::Local(_) => None,
+        }
+    }
+
+    fn active_local(&self) -> Option<&LocalModel> {
+        match &self.active {
+            Choice::Local(id) => self.local_models.iter().find(|m| &m.choice == id),
+            _ => None,
         }
     }
 
@@ -361,8 +470,11 @@ impl AvatarController {
             active: match &self.active {
                 Choice::Sample => SAMPLE_ID.to_owned(),
                 Choice::Stored(hash) => hash.clone(),
+                Choice::Local(id) => id.clone(),
             },
-            active_id: info.map(|i| i.id.clone()),
+            active_id: info
+                .map(|i| i.id.clone())
+                .or_else(|| self.active_local().map(|m| m.hash.clone())),
             credit: info
                 .and_then(|i| i.meta.as_ref())
                 .and_then(|m| m.credit.clone()),
@@ -384,6 +496,7 @@ impl AvatarController {
                     }
                 })
                 .collect(),
+            local_models: self.local_models.clone(),
             pending: self.pending.clone(),
             max_models: MAX_STORED_MODELS,
             max_upload_bytes: MAX_VRM_BYTES,
@@ -404,6 +517,11 @@ impl AvatarController {
                 self.handle
                     .set_active_model(Some(self.model_path(hash)), hash);
             }
+            Choice::Local(_) => {
+                if let Some(model) = self.active_local() {
+                    self.handle.set_active_local_model(&model.name, &model.hash);
+                }
+            }
         }
     }
 
@@ -421,6 +539,7 @@ impl AvatarController {
             active: match &self.active {
                 Choice::Sample => SAMPLE_ID.to_owned(),
                 Choice::Stored(hash) => hash.clone(),
+                Choice::Local(id) => id.clone(),
             },
             recent: self.recent.clone(),
         };
@@ -589,7 +708,29 @@ impl AvatarController {
                 .unwrap_or_default();
             return Ok(self.activated_detail(&id, 0));
         }
-        let id = Self::resolve(argument, self.models.iter().map(|m| m.id.as_str()))?;
+        let id = Self::resolve(
+            argument,
+            self.models
+                .iter()
+                .map(|m| m.id.as_str())
+                .chain(self.local_models.iter().map(|m| m.choice.as_str())),
+        )?;
+        if let Some(model) = self.local_models.iter().find(|m| m.choice == id) {
+            // Refuse removed or modified files until the next startup scan;
+            // never change the active choice on a failed selection.
+            let current = self
+                .handle
+                .page_dir()
+                .and_then(|root| inspect_local_model(root, &model.name));
+            if current.as_ref() != Some(model) {
+                return Err("refused: local model changed; restart to rescan it".to_owned());
+            }
+            let detail = format!("active: {} sha256={}", model.name, model.hash);
+            self.active = Choice::Local(id);
+            self.save();
+            self.apply();
+            return Ok(detail);
+        }
         self.active = Choice::Stored(id.clone());
         self.touch(&id);
         self.save();

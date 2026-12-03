@@ -168,7 +168,7 @@ AIVTUBER_LOCAL_AVATAR_MESH_MODEL=my-character.mavatar \
   cargo run --locked -p aivtuber-app
 ----
 
-You can also set `AIVTUBER_LOCAL_AVATAR_MESH_MODEL` in the local profile's environment file before starting it. The panel's avatar link and OBS URL include the selected model. Change that setting and restart to switch 2D models. Each capture uses the existing loopback token. The 2D runtime renders expressions, five speech mouth shapes, gaze and head gestures in a transparent canvas. It supplies breathing and small ambient movement during silence. Use `&idle=0` for a still base pose with host gestures and speech cues. Check the artwork license in the exported manifest before streaming.
+You can also set `AIVTUBER_LOCAL_AVATAR_MESH_MODEL` in the local profile's environment file before starting it. The operation panel can switch between discovered 2D models and VRM without restarting the host or changing the OBS URL. Each capture uses the existing loopback token. The 2D runtime renders expressions, five speech mouth shapes, gaze and head gestures in a transparent canvas. It supplies breathing and small ambient movement during silence. Use `&idle=0` for a still base pose with host gestures and speech cues. Check the artwork license in the exported manifest before streaming.
 
 === Inochi2D models (legacy `.inp` / `.inx`, #560)
 
@@ -190,7 +190,9 @@ AIVTUBER_LOCAL_AVATAR_INOCHI_MODEL=character.inx \
   cargo run --locked -p aivtuber-app
 ----
 
-Do not set `AIVTUBER_LOCAL_AVATAR_MESH_MODEL` at the same time. Use a single ASCII filename inside the served directory (letters, digits, dots, hyphens, underscores; lowercase extension). The operation panel copies the model-specific OBS URL. To switch models or formats, change the environment setting and restart, then copy the new URL (the previous token is invalid). The panel's live model-library selection remains VRM-only. The browser also supports selecting a served model in the launch URL; navigation tears down the previous renderer and connection. Model files and mapping sidecars require the per-launch token.
+Do not set `AIVTUBER_LOCAL_AVATAR_MESH_MODEL` at the same time. Use a single ASCII filename inside the served directory (letters, digits, dots, hyphens, underscores; lowercase extension; at most 128 characters). At startup the app discovers up to eight local `.mavatar`, `.inp` and `.inx` regular files with supported container signatures. These appear as read-only choices in the existing avatar library alongside VRM; the panel cannot upload or delete 2D files. Restart to rescan added, removed or changed files. Selection is saved; an explicit startup environment setting takes precedence.
+
+The panel copies one stable OBS URL. Selecting a model invalidates the previous managed session and queued commands; the page polls the authenticated selection every two seconds and reloads the document, releasing its previous renderer and establishing a fresh epoch and neutral reset. A failed 2D load shows an error and stays disconnected; select another model in the panel to recover at the same URL. An explicit diagnostic `&model=character.inx` URL pins the requested model and bypasses panel-following behavior. Model files and mapping sidecars require the per-launch token.
 
 ==== Rig mapping
 
@@ -200,7 +202,7 @@ Inochi2D parameter names and ranges are model-specific. The adapter discovers th
 
 The pinned Inox2D parser handles the legacy `TRNSRTS` container; `.inp` and `.inx` are accepted only with that signature. INP2, unsupported node types, nested composites, unsupported mask graphs, BC7 and grayscale TGA textures are rejected. PNG and truecolor TGA are supported. Limits include 64 MiB model, 32 KiB mapping, 512 parameters, 4096 nodes and 32 million decoded texture pixels. Embedded animation clips, physics simulation and upstream-unimplemented opacity bindings are not supported by this adapter. Expressions, five mouth shapes, gaze, gestures and reset are driven by the host, with optional renderer-local idle motion. Missing rig controls remain neutral; a rendered-frame acknowledgement does not certify that an unmapped semantic action was visible.
 
-WebGL2 with alpha, stencil and `EXT_color_buffer_float` / `OES_texture_float_linear` is required. Failure to initialize or draw stops the Inochi2D connection and shows an error; other renderer types are unaffected. The integration is verified with the actual Rust host and headless Edge/SwiftShader using Aka, including transparent corners, visible model pixels, mouth/face/gaze/gesture state, reset, reload and a subsequent VRM connection. Actual OBS CEF and physical audio-to-display latency remain unverified. For a live check, use the panel's copied URL in an OBS Browser Source (1280 x 720, transparent CSS, hardware acceleration enabled), speak through the local runtime, verify visible vowel/mouth changes and neutral reset, hide/show or reload the source, and verify that no old gesture or mouth state replays. Compare recorded audio and mouth motion if measuring latency.
+WebGL2 with alpha, stencil and `EXT_color_buffer_float` / `OES_texture_float_linear` is required. Failure to initialize or draw stops the Inochi2D connection and shows an error; other renderer types are unaffected. The integration uses the actual Rust host and headless Chromium/SwiftShader with Aka, including transparent corners, visible model pixels, mouth/face/gaze/gesture state, reset, reload and a subsequent VRM connection. Actual OBS CEF, physical audio-to-display latency, an independently sourced valid `.inp` model and bit-identical builds across distinct environments remain unverified. For a live check, use the panel's copied URL in an OBS Browser Source (1280 x 720, transparent CSS, hardware acceleration enabled), speak through the local runtime, verify visible vowel/mouth changes and neutral reset, hide/show or reload the source, and verify that no old gesture or mouth state replays. Compare recorded audio and mouth motion if measuring latency.
 
 The test-only Aka artwork is by seagetch, adapted by AITuber OnAir, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). See https://github.com/shinshin86/aituber-onair/blob/7bd62b50f6e824b96fe49d93aafc1970f4608982/packages/core/examples/react-inochi2d-app/public/inochi2d/models/Aka.ATTRIBUTION.md[attribution]. The sample is SHA-256 checked against `packaging/local-profile-pins.json` and not shipped. Check your own artwork's rights before streaming.
 
@@ -244,6 +246,10 @@ SMOKE_BROWSER_CHANNEL=msedge node smoke/smoke.mjs --bin ../../target/debug/examp
 ----
 
 The read-only state hook `window.__avatarDebug.snapshot()` exists only when the page URL carries `debug=1`; it returns copies of epoch, last accepted seq, expression values and gaze, and accepts no input.
+
+The smoke also switches the real host's selection repeatedly at the same URL, checks new epochs, reset acknowledgements, transparent output and recovery after a malformed legacy model, failed WASM initialization and WebGL context loss. The authenticated panel API is covered by Rust integration tests, and `node scripts/smoke-panel-page.mjs renderer/local-avatar/dist` drives the built panel buttons against a fake authenticated host.
+
+To verify a release dry-run archive, run `node scripts/smoke-release-archive.mjs <archive>`, extract it into an empty directory, then run the renderer smoke above with `--dist <extracted-root>/renderer/local-avatar/dist` and the locally built smoke host. This uses the actual packaged JS/WASM and downloads the pinned test-only artwork into a temporary directory; artwork must not be added to the release archive. The source build pins and licence audit are documented in `docs/supply-chain.adoc`.
 
 === Security properties
 

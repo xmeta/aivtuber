@@ -320,6 +320,59 @@ fn reconnect_with_new_epoch_drops_old_commands_and_sends_reset_first() {
 }
 
 #[test]
+fn selection_revision_invalidates_old_session_and_unacked_frames() {
+    let (server, handle) = start(config());
+    let addr = server.local_addr();
+    let origin = format!("http://{addr}");
+    let old_token = format!("{}&revision=0", server.token());
+    let mut old = Mock {
+        ws: try_connect(addr, &old_token, Some(&origin)).unwrap(),
+        epoch: "old-selection".to_owned(),
+    };
+    old.become_ready(&handle); // leave the reset unacknowledged
+    handle.set_active_local_model("aka.inx", HASH);
+    assert_eq!(handle.health().state, LocalAvatarState::Disconnected);
+    assert_eq!(handle.renderer_model(), None);
+    assert_eq!(
+        handle.enqueue(viseme(Viseme::Aa)),
+        Err(DropReason::NotReady)
+    );
+    // A frame already in transport cannot be recalled, but its late ACK must
+    // never become progress for the newly selected model.
+    let _ = old.ws.send(Message::text(
+        RendererFrame::Ack {
+            epoch: old.epoch.clone(),
+            seq: 1,
+        }
+        .to_json(),
+    ));
+    wait_until("old reset dropped", || {
+        handle.health().dropped_count(DropReason::StaleEpoch) == 1
+    });
+    assert_eq!(handle.health().acked, 0);
+    assert_eq!(
+        try_connect(addr, &old_token, Some(&origin)).err(),
+        Some(409)
+    );
+    let mut new = Mock {
+        ws: try_connect(
+            addr,
+            &format!("{}&revision=1", server.token()),
+            Some(&origin),
+        )
+        .unwrap(),
+        epoch: "new-selection".to_owned(),
+    };
+    new.become_ready(&handle);
+    new.ack(1);
+    wait_until("new reset acknowledged", || handle.health().acked == 1);
+    // Selecting the identical file is a no-op, not another epoch boundary.
+    handle.set_active_local_model("aka.inx", HASH);
+    assert_eq!(handle.health().state, LocalAvatarState::Ready);
+    assert_eq!(handle.health().stray_acks, 0);
+}
+
+#[test]
 fn stale_or_unknown_acks_are_never_counted_as_applied() {
     let (server, handle) = start(config());
     let mut mock = Mock::connect(&server, "epoch-a");

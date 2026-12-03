@@ -960,7 +960,7 @@ function renderAvatar(): void {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "削除";
-    remove.hidden = choice.id === "sample";
+    remove.hidden = choice.id === "sample" || (state?.status.avatar_model?.local_models ?? []).some(m => m.choice === choice.id);
     remove.disabled = !choice.deletable || connectionLost;
     remove.addEventListener("click", () => {
       if (window.confirm("このモデルを保存先から削除します。よろしいですか?")) {
@@ -971,7 +971,7 @@ function renderAvatar(): void {
     list.append(item);
   }
   const max = state?.status.avatar_model?.max_models ?? 0;
-  $("avatar-models-hint").textContent = `追加したモデルは最大 ${max} 個まで保存されます。超えると、最も長く使っていないものが自動で消えます(使用中のものは消えません)。`;
+  $("avatar-models-hint").textContent = `追加したVRMは最大 ${max} 個まで保存されます。超えると、最も長く使っていないVRMが自動で消えます(使用中のものは消えません)。ローカル2Dモデルは削除されません。追加・変更したファイルは再起動後に表示されます。`;
   fillWarnings($("avatar-active-warnings"), view.activeWarnings);
   fillRows($("avatar-active-rows"), view.activeRows);
 }

@@ -72,7 +72,7 @@ pub use aivtuber_domain::scenario::*;
 pub use audio_stop::{AUDIO_STOP_BOUND, AudioStopReport, OperatorStopReport};
 pub use avatar_control::{
     AVATAR_DIR_VAR, AVATAR_SETTINGS_VAR, AvatarController, AvatarEnvironment, AvatarModelInfo,
-    AvatarStatus, MAX_STORED_MODELS, SAMPLE_ID,
+    AvatarStatus, LocalModel, MAX_STORED_MODELS, SAMPLE_ID, inspect_local_model,
 };
 pub use budget::*;
 pub use chat_burst::{
