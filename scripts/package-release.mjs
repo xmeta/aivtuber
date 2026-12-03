@@ -68,9 +68,6 @@ export const BINARIES = [
   "youtube-chat-ingress",
 ];
 
-// The renderer's shipped runtime closure (docs/supply-chain.adoc section 8).
-const RENDERER_ROOT_DEPS = ["three", "@pixiv/three-vrm"];
-
 function fail(message) {
   console.error(`package-release: ${message}`);
   process.exit(1);
@@ -109,7 +106,7 @@ function resolveDep(name, fromDir, stop) {
 }
 
 /// Licence texts of the renderer's runtime closure (what is bundled into the
-/// page): walks dependencies from the two pinned production roots.
+/// page): walks dependencies from the pinned production roots.
 export function rendererNotices(rendererRoot) {
   const seen = new Map();
   const walk = (dir) => {
@@ -122,8 +119,9 @@ export function rendererNotices(rendererRoot) {
     }
   };
   const rootPkg = readJson(join(rendererRoot, "package.json"));
-  for (const name of RENDERER_ROOT_DEPS) {
-    if (!rootPkg.dependencies?.[name]) fail(`renderer package.json no longer lists production dependency ${name}`);
+  const roots = Object.keys(rootPkg.dependencies ?? {});
+  if (roots.length === 0) fail("renderer package.json has no production dependencies");
+  for (const name of roots) {
     const found = resolveDep(name, rendererRoot, dirname(rendererRoot));
     if (found === null) fail(`renderer node_modules is missing ${name}; run bun install --frozen-lockfile first`);
     seen.set(found, readJson(join(found, "package.json")));
@@ -187,6 +185,9 @@ function main() {
     // The local operation panel (#335) is a second page of the same build; the app
     // serves it from this directory (AIVTUBER_PANEL_PAGE_DIR defaults to it).
     if (!existsSync(join(rendererDist, "panel.html"))) fail(`panel page missing: ${rendererDist}/panel.html (the renderer build must include it)`);
+    for (const file of ["inochi_runtime.js", "inochi_runtime_bg.wasm", "THIRD-PARTY-LICENSES.html"]) {
+      if (!existsSync(join(rendererDist, "inochi-runtime", file))) fail(`Inochi2D runtime missing: ${file} (run renderer/inochi-runtime/build.mjs --notices)`);
+    }
     const pageDir = join(stage, "renderer", "local-avatar", "dist");
     cpSync(rendererDist, pageDir, { recursive: true });
     const stray = [];
@@ -194,7 +195,7 @@ function main() {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, entry.name);
         if (entry.isDirectory()) scan(p);
-        else if (/\.(vrm|gguf|onnx|bin)$/i.test(entry.name)) stray.push(p);
+        else if (/\.(vrm|gguf|onnx|bin|mavatar|inp|inx)(\.json)?$/i.test(entry.name)) stray.push(p);
       }
     };
     scan(pageDir);

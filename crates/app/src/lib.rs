@@ -72,7 +72,7 @@ pub use aivtuber_domain::scenario::*;
 pub use audio_stop::{AUDIO_STOP_BOUND, AudioStopReport, OperatorStopReport};
 pub use avatar_control::{
     AVATAR_DIR_VAR, AVATAR_SETTINGS_VAR, AvatarController, AvatarEnvironment, AvatarModelInfo,
-    AvatarStatus, MAX_STORED_MODELS, SAMPLE_ID,
+    AvatarStatus, LocalModel, MAX_STORED_MODELS, SAMPLE_ID, inspect_local_model,
 };
 pub use budget::*;
 pub use chat_burst::{
@@ -261,6 +261,10 @@ pub trait AvatarOutput: Send {
         Ok(())
     }
     fn execute(&mut self, command: &AvatarPlaybackCommand) -> Result<(), EngineError>;
+
+    /// Refreshes output protocols that decay sparse visemes while their audio
+    /// generation is still live. Called on the dispatch loop without I/O.
+    fn refresh_viseme(&mut self, _is_live: &dyn Fn(u64) -> bool) {}
 
     /// Whether an `Expression` can show a partial intensity. A hotkey-style
     /// output cannot, so the face settle sends it only the baseline step.
@@ -6159,6 +6163,11 @@ where
             }
         }
         self.pending_avatar.commands = keep;
+        let scheduler = self.performer.scheduler();
+        let muted = self.security.is_muted();
+        self.avatar.refresh_viseme(&|generation| {
+            !muted && command_not_cancelled(scheduler, generation, now_ms)
+        });
     }
 
     pub fn handle_control(

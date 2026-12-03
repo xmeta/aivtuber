@@ -2,7 +2,7 @@ use crate::{AudioOutput, AvatarOutput, StreamOutput};
 use aivtuber_adapters::{
     AudioPlayRequest, AudioPlayer, AudioStopOutcome, DropReason, GazeTarget, LocalAvatarHandle,
     LocalAvatarHealth, LocalAvatarServer, LocalAvatarState, ObsWebSocketAdapter, PresetKind,
-    PresetMapping, VTubeStudioAdapter, WireCommand, map_preset,
+    PresetMapping, PuruPuruBridge, PuruPuruMotion, VTubeStudioAdapter, WireCommand, map_preset,
 };
 use aivtuber_domain::{
     AuthenticatedControl, AuthorizedStreamAction, AvatarAction, EngineError, EngineErrorKind,
@@ -332,6 +332,108 @@ impl AvatarOutput for LocalAvatarOutput {
         // Drop-and-count is already recorded by the adapter.
         let _ = self.handle.enqueue(wire);
         Ok(())
+    }
+}
+
+/// The PuruPuru OBS API accepts face direction and a scalar mouth level.
+pub struct PuruPuruAvatarOutput {
+    bridge: PuruPuruBridge,
+    authority: AuthenticatedControl,
+    mouth: Option<(u64, f64)>,
+}
+
+impl PuruPuruAvatarOutput {
+    pub fn new(bridge: PuruPuruBridge, authority: AuthenticatedControl) -> Self {
+        Self {
+            bridge,
+            authority,
+            mouth: None,
+        }
+    }
+}
+
+impl AvatarOutput for PuruPuruAvatarOutput {
+    fn name(&self) -> &'static str {
+        "PuruPuru PNGTuber"
+    }
+
+    fn connect(&mut self) -> Result<(), EngineError> {
+        if self.bridge.reachable() {
+            Ok(())
+        } else {
+            Err(EngineError::new(
+                EngineErrorKind::Unavailable,
+                "PuruPuru OBS API is unavailable",
+            ))
+        }
+    }
+
+    fn execute(&mut self, command: &AvatarPlaybackCommand) -> Result<(), EngineError> {
+        command.validate().map_err(|error| {
+            EngineError::new(EngineErrorKind::InvalidRequest, error.to_string())
+        })?;
+        let (kind, motion) = match command {
+            AvatarPlaybackCommand::Expression { .. } | AvatarPlaybackCommand::Gesture { .. } => {
+                return self.connect();
+            }
+            AvatarPlaybackCommand::Gaze { target, .. } => (
+                "gaze",
+                PuruPuruMotion::Gaze(GazeTarget::parse(target).ok_or_else(|| {
+                    EngineError::new(
+                        EngineErrorKind::InvalidRequest,
+                        "unknown PuruPuru gaze target",
+                    )
+                })?),
+            ),
+            AvatarPlaybackCommand::Viseme { viseme, weight, .. } => (
+                "viseme",
+                PuruPuruMotion::Mouth(if *viseme == Viseme::Neutral {
+                    0.0
+                } else {
+                    *weight
+                }),
+            ),
+            AvatarPlaybackCommand::Reset { .. } => ("reset", PuruPuruMotion::Reset),
+        };
+        authorize_avatar_action(
+            &self.authority,
+            AvatarAction {
+                action: format!("avatar.purupuru:{kind}"),
+                parameters: BTreeMap::new(),
+            },
+        )?;
+        match motion {
+            PuruPuruMotion::Mouth(weight) => {
+                self.mouth = (weight > 0.0).then_some((crate::avatar_generation(command), weight));
+            }
+            PuruPuruMotion::Reset => self.mouth = None,
+            PuruPuruMotion::Gaze(_) => {}
+        }
+        if self.bridge.submit(motion) {
+            Ok(())
+        } else {
+            self.mouth = None;
+            Err(EngineError::new(
+                EngineErrorKind::Unavailable,
+                "PuruPuru OBS API is unavailable",
+            ))
+        }
+    }
+
+    fn refresh_viseme(&mut self, is_live: &dyn Fn(u64) -> bool) {
+        let Some((generation, weight)) = self.mouth else {
+            return;
+        };
+        if !is_live(generation) {
+            self.mouth = None;
+            let _ = self.bridge.submit(PuruPuruMotion::Mouth(0.0));
+        } else if !self.bridge.submit(PuruPuruMotion::Mouth(weight)) {
+            self.mouth = None;
+        }
+    }
+
+    fn graded_expression(&self) -> bool {
+        false
     }
 }
 

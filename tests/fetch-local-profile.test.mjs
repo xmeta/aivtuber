@@ -18,6 +18,7 @@ const allAssets = () => [
   manifest.llm,
   manifest.vad,
   manifest.avatar,
+  manifest.avatar_mesh_smoke,
   ...Object.values(manifest.sherpa_lib.assets),
   ...Object.values(manifest.models).flatMap((m) => (m.archive ? [m.archive] : [])),
 ];
@@ -59,6 +60,7 @@ describe("packaging/local-profile-pins.json (the one pin manifest)", () => {
   test("every URL ends in the file it names, and the avatar URL is the pinned commit", () => {
     for (const a of allAssets()) expect(a.url.endsWith(`/${a.file}`)).toBe(true);
     expect(manifest.avatar.url).toContain(manifest.avatar.commit);
+    expect(manifest.avatar_mesh_smoke.url).toContain(manifest.avatar_mesh_smoke.commit);
   });
 
   test("the model file pins are the ones crates/adapters verifies at every sidecar start", () => {

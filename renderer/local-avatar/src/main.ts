@@ -21,26 +21,24 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { AvatarState, MAX_STEP_S } from "./avatar-state";
-import { Controller, backoffMs } from "./controller";
 import { applyFraming, framedObsUrl, FRAMING_PREVIEW, framingPreviewUrl, readFraming } from "./framing";
 import { enableFramingControls } from "./framing-controls";
 import { blinkScaleForHost, idlePose, IDLE_BONES } from "./idle";
+import { showAvatarProblem } from "./page-problem";
 import { EXPRESSIONS, GAZE_ANGLES, PROFILE_ID, VISEME_EXPRESSIONS } from "./profile";
-import { MAX_FRAME_BYTES, encodeRendererFrame } from "./protocol";
+import { connectRenderer } from "./renderer-connection";
 import {
-  RELOAD_POLL_MS,
-  activeIdUrl,
+  MAX_MODEL_BYTES,
   activeModelUrl,
   modelIdFromHeader,
   MODEL_ID_HEADER,
-  shouldReload,
+  sha256Hex,
   tokenProblem,
   tokenProblemMessage,
   TokenRejectedError,
   type TokenProblem,
 } from "./model-source";
 
-const MAX_MODEL_BYTES = 64 * 1024 * 1024; // same ceiling as the host's static server
 const params = new URLSearchParams(location.search);
 const token = params.get("token") ?? "";
 const debug = params.get("debug") === "1";
@@ -59,11 +57,6 @@ function resolveModelUrl(raw: string | null): URL {
   url.search = "";
   url.hash = "";
   return url;
-}
-
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ---- scene ----------------------------------------------------------------
@@ -101,11 +94,35 @@ window.addEventListener("resize", fitViewport);
 
 const state = new AvatarState();
 let vrm: VRM | null = null;
-let controller: Controller | null = null;
-let ws: WebSocket | null = null;
+let connection: ReturnType<typeof connectRenderer> | null = null;
 let frameCount = 0;
 let animClockS = 0; // animation clock advanced by frame deltas, not wall time
 let lastTickMs: number | null = null;
+let stopped = false;
+let raf = 0;
+const abort = new AbortController();
+
+function stop(): void {
+  if (stopped) return;
+  stopped = true;
+  abort.abort();
+  cancelAnimationFrame(raf);
+  connection?.close();
+  window.removeEventListener("resize", fitViewport);
+  window.removeEventListener("pagehide", stop);
+  renderer.domElement.removeEventListener("webglcontextlost", lost);
+  try { if (vrm) VRMUtils.deepDispose(vrm.scene); } catch { /* continue cleanup */ }
+  try { renderer.dispose(); } catch { /* continue cleanup */ }
+  try { renderer.forceContextLoss(); } catch { /* already lost */ }
+  renderer.domElement.remove();
+}
+function fail(): void {
+  stop();
+  showAvatarProblem("vrm-problem", "VRMを表示できません。操作パネルから別のモデルを選択してください。");
+}
+function lost(event: Event): void { event.preventDefault(); fail(); }
+window.addEventListener("pagehide", stop, { once: true });
+renderer.domElement.addEventListener("webglcontextlost", lost);
 
 function applyToModel(model: VRM, dt: number): void {
   // Renderer-private idle layer (src/idle.ts): additive under host state.
@@ -144,38 +161,20 @@ function applyToModel(model: VRM, dt: number): void {
 }
 
 function tick(nowMs: number): void {
-  requestAnimationFrame(tick);
+  if (stopped) return;
   if (vrm === null) return;
-  const dt = lastTickMs === null ? 0 : Math.min(MAX_STEP_S, Math.max(0, (nowMs - lastTickMs) / 1000));
-  lastTickMs = nowMs;
-  animClockS += dt;
-  state.step(dt);
-  applyToModel(vrm, dt);
-  renderer.render(scene, camera);
-  frameCount += 1;
-  controller?.onFrameRendered();
-}
-
-// ---- connection -----------------------------------------------------------
-
-function connect(attempt: number): void {
-  const socket = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(token)}`);
-  ws = socket;
-  socket.onopen = () => {
-    controller?.onOpen();
-  };
-  socket.onmessage = (event) => {
-    if (typeof event.data === "string" && event.data.length <= MAX_FRAME_BYTES) {
-      controller?.onMessage(event.data);
-    }
-  };
-  socket.onclose = () => {
-    if (ws === socket) ws = null;
-    // A session that reached `ready` was healthy: restart the backoff.
-    const next = controller?.isReady ? 0 : attempt + 1;
-    controller?.onClose(); // snap to neutral before anything else
-    setTimeout(() => connect(next), backoffMs(next));
-  };
+  try {
+    const dt = lastTickMs === null ? 0 : Math.min(MAX_STEP_S, Math.max(0, (nowMs - lastTickMs) / 1000));
+    lastTickMs = nowMs;
+    animClockS += dt;
+    state.step(dt);
+    applyToModel(vrm, dt);
+    renderer.render(scene, camera);
+    if (renderer.getContext().isContextLost()) throw new Error("WebGL context lost");
+    frameCount += 1;
+    connection?.controller.onFrameRendered();
+    raf = requestAnimationFrame(tick);
+  } catch { fail(); }
 }
 
 // ---- boot -----------------------------------------------------------------
@@ -201,7 +200,7 @@ interface FetchedModel {
 async function fetchModel(fallback: boolean): Promise<FetchedModel> {
   const explicit = params.get("model");
   const url = explicit !== null ? resolveModelUrl(explicit).toString() : activeModelUrl(token, fallback);
-  const response = await fetch(url, { credentials: "omit", cache: "no-store" });
+  const response = await fetch(url, { credentials: "omit", cache: "no-store", signal:abort.signal });
   if (response.status === 403 && explicit === null) throw new TokenRejectedError();
   if (!response.ok) throw new Error(`model fetch failed: HTTP ${response.status}`);
   const bytes = await response.arrayBuffer();
@@ -218,50 +217,28 @@ async function parseVrm(fetched: FetchedModel): Promise<VRM> {
   loader.register((parser) => new VRMLoaderPlugin(parser));
   const gltf = await loader.parseAsync(fetched.bytes, fetched.base);
   const loaded = gltf.userData["vrm"] as VRM | undefined;
-  if (loaded === undefined) throw new Error("file is not a VRM model");
+  if (loaded === undefined) {
+    VRMUtils.deepDispose(gltf.scene);
+    throw new Error("file is not a VRM model");
+  }
   return loaded;
 }
 
-/**
- * Reloads the page when the host's active model changes (the operator chose
- * another in the panel). One small authenticated request per interval; a failed
- * or malformed answer does nothing.
- */
-function watchActiveModel(baseline: string | null): void {
-  if (baseline === null || params.get("model") !== null) return;
-  setInterval(() => {
-    fetch(activeIdUrl(token), { credentials: "omit", cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((body: unknown) => {
-        if (!shouldReload(baseline, body)) return;
-        if (framingPreview) {
-          // Keep unsaved pan/zoom when the operation panel changes the model.
-          history.replaceState(null, "", framingPreviewUrl(framedObsUrl(location.href, framing)));
-        }
-        location.reload();
-      })
-      .catch(() => {
-        // the host is restarting or busy; the next poll tries again
-      });
-  }, RELOAD_POLL_MS);
+export function savePreviewFraming(): void {
+  if (framingPreview) {
+    history.replaceState(null, "", framingPreviewUrl(framedObsUrl(location.href, framing)));
+  }
 }
 
 /** Visible, secret-free explanation on the page itself (OBS has no console). */
 function showTokenProblem(problem: TokenProblem): void {
-  const box = document.createElement("div");
-  box.id = "token-problem";
-  box.setAttribute("role", "alert");
-  box.textContent = tokenProblemMessage(problem);
-  box.style.cssText =
-    "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:2rem;" +
-    "box-sizing:border-box;text-align:center;font:600 1.25rem/1.6 system-ui,sans-serif;color:#fff;" +
-    "background:rgba(160,30,30,.92)";
-  document.body.append(box);
+  showAvatarProblem("token-problem", tokenProblemMessage(problem));
 }
 
 async function boot(): Promise<void> {
   const problem = tokenProblem(token);
   if (problem !== null) {
+    stop();
     showTokenProblem(problem);
     return;
   }
@@ -281,6 +258,7 @@ async function boot(): Promise<void> {
     loaded = await parseVrm(fetched);
   }
   const modelHash = await sha256Hex(fetched.bytes);
+  if (stopped) { VRMUtils.deepDispose(loaded.scene); return; }
   VRMUtils.rotateVRM0(loaded);
   if (loaded.lookAt) loaded.lookAt.target = gazeTarget;
   scene.add(loaded.scene);
@@ -288,8 +266,7 @@ async function boot(): Promise<void> {
   console.info("[local-avatar] model loaded", { sha256: modelHash, meta: summarizeMeta(loaded) });
 
   if (debug) installDebugHook(loaded, modelHash);
-  requestAnimationFrame(tick);
-  watchActiveModel(fetched.activeId);
+  raf = requestAnimationFrame(tick);
   if (framingPreview) {
     const canvas = renderer.domElement;
     enableFramingControls(canvas, framing, (next) => {
@@ -299,16 +276,7 @@ async function boot(): Promise<void> {
     return;
   }
 
-  controller = new Controller({
-    state,
-    newEpoch: () => crypto.randomUUID(),
-    modelHash,
-    profile: PROFILE_ID,
-    send: (frame) => {
-      if (ws !== null && ws.readyState === WebSocket.OPEN) ws.send(encodeRendererFrame(frame));
-    },
-  });
-  connect(0);
+  connection = connectRenderer(token, state, modelHash, PROFILE_ID);
 }
 
 function installDebugHook(model: VRM, modelHash: string): void {
@@ -317,12 +285,13 @@ function installDebugHook(model: VRM, modelHash: string): void {
     snapshot: () => {
       const em = model.expressionManager;
       const value = (vrmName: string): number => em?.getValue(vrmName) ?? 0;
+      const controller = connection?.controller;
       return {
         epoch: controller?.currentEpoch ?? null,
         lastSeq: controller?.lastAcceptedSeq ?? 0,
         ready: controller?.isReady ?? false,
         pendingAcks: controller?.pendingAckCount ?? 0,
-        connected: ws !== null && ws.readyState === WebSocket.OPEN,
+        connected: connection?.isConnected() ?? false,
         frame: frameCount,
         modelHash,
         expressions: Object.fromEntries(
@@ -343,11 +312,14 @@ function installDebugHook(model: VRM, modelHash: string): void {
 }
 
 boot().catch((error: unknown) => {
+  if (stopped) return;
+  stop();
   if (error instanceof TokenRejectedError) {
     showTokenProblem("rejected");
     return;
   }
   // No connection is attempted without a rendered model, so the host keeps
   // reporting `disconnected` rather than a renderer that cannot draw.
-  console.error("[local-avatar] boot failed:", error);
+  console.error("[local-avatar] boot failed", error instanceof Error ? error.name : "Error");
+  showAvatarProblem("vrm-problem", "VRMを表示できません。操作パネルから別のモデルを選択してください。");
 });

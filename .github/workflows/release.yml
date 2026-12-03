@@ -101,7 +101,7 @@ jobs:
       - name: Install cargo-deny and cargo-about
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
         with:
-          tool: cargo-deny@0.20.2,cargo-about@0.9.3
+          tool: cargo-deny@0.20.2,cargo-about@0.9.3,wasm-bindgen@0.2.114
 
       # The crate's own build script downloads UNCHECKED binaries unless
       # SHERPA_ONNX_ARCHIVE_DIR is set (docs/supply-chain.adoc section 9). The
@@ -145,6 +145,13 @@ jobs:
           -c packaging/about.toml
           -o "$RUNNER_TEMP/third-party-rust.html"
           packaging/about.hbs
+
+      - name: Build and audit the Inochi2D WASM runtime
+        working-directory: renderer/inochi-runtime
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo deny --locked check
+          node build.mjs --notices
 
       - name: Assemble the archive
         run: |
