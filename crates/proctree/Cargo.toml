@@ -1,0 +1,22 @@
+[package]
+name = "aivtuber-proctree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Spawn an external program and end its whole process tree (#570)."
+
+# Both dependencies are already in Cargo.lock (libc through std-adjacent crates,
+# windows-sys 0.61.2 through several); this crate adds only the direct edge, so
+# the supply-chain surface does not grow (docs/supply-chain.adoc). The only
+# `unsafe` in the workspace lives here, behind a safe API.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

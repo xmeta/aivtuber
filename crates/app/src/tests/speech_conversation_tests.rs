@@ -756,6 +756,7 @@ mod speech_floor_tests {
                 Some(AudioStopOutcome::HardStopped) => json!("hard_stopped"),
                 Some(AudioStopOutcome::NothingPlaying) => json!("nothing_playing"),
                 Some(AudioStopOutcome::Unsupported) => json!("unsupported"),
+                Some(AudioStopOutcome::TreeUnconfirmed) => json!("tree_unconfirmed"),
             }
         }
 

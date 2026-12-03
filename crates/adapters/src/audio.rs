@@ -1,6 +1,7 @@
 use aivtuber_domain::{EngineError, EngineErrorKind};
+use aivtuber_proctree::{ProcessTree, TreeEnd};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -62,6 +63,10 @@ pub enum AudioStopOutcome {
     HardStopped,
     /// The backend has no stop; audio already started plays out.
     Unsupported,
+    /// A stop was issued to an external player but its whole process tree
+    /// could not be confirmed gone (a launcher shim's child may still be
+    /// sounding, #570). Never counts as silent.
+    TreeUnconfirmed,
 }
 
 pub trait AudioPlayer: Send + Sync {
@@ -98,7 +103,7 @@ const REAP_POLL: Duration = Duration::from_millis(20);
 #[derive(Debug)]
 struct Tracked {
     id: u64,
-    child: Child,
+    tree: ProcessTree,
 }
 
 #[derive(Debug, Clone)]
@@ -138,7 +143,7 @@ impl ProcessAudioPlayer {
     /// Playback processes started by this player that are still running.
     pub fn tracked_processes(&self) -> usize {
         let mut running = lock_running(&self.running);
-        running.retain_mut(|tracked| matches!(tracked.child.try_wait(), Ok(None)));
+        running.retain_mut(|tracked| tracked.tree.is_running());
         running.len()
     }
 
@@ -176,40 +181,42 @@ impl ProcessAudioPlayer {
     /// Production `play()` detaches a waiter exactly as before. The tracked form
     /// exists so the #101 benchmark can measure process startup and stop latency
     /// without duplicating command construction or weakening path validation.
-    pub fn start_tracked(&self, request: &AudioPlayRequest) -> Result<Child, EngineError> {
+    pub fn start_tracked(&self, request: &AudioPlayRequest) -> Result<ProcessTree, EngineError> {
         let candidate = self.resolve_reference(&request.audio_ref)?;
         let path = self.validate_resolved_path(&candidate)?;
         let args = self.expanded_args(&path, request.speed_factor)?;
-        Command::new(&self.config.program)
+        // The whole tree, not just the program: a launcher shim (Chocolatey,
+        // Scoop) starts the real player as a child, and ending only the shim
+        // leaves the voice playing (#570).
+        let mut command = Command::new(&self.config.program);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
-                engine_error(
-                    EngineErrorKind::Unavailable,
-                    format!("failed to start audio player: {error}"),
-                )
-            })
+            .stderr(Stdio::null());
+        ProcessTree::spawn(&mut command).map_err(|error| {
+            engine_error(
+                EngineErrorKind::Unavailable,
+                format!("failed to start audio player: {error}"),
+            )
+        })
     }
 }
 
 impl AudioPlayer for ProcessAudioPlayer {
     fn play(&self, request: &AudioPlayRequest) -> Result<(), EngineError> {
-        let child = self.start_tracked(request)?;
+        let tree = self.start_tracked(request)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut running = lock_running(&self.running);
-            running.retain_mut(|tracked| matches!(tracked.child.try_wait(), Ok(None)));
+            running.retain_mut(|tracked| tracked.tree.is_running());
             // Never more than the bound: the oldest is ended rather than
             // left running untracked.
             while running.len() >= MAX_TRACKED_PROCESSES {
-                let mut oldest = running.remove(0);
-                let _ = oldest.child.kill();
-                reap(oldest.child);
+                let oldest = running.remove(0);
+                end_tree(oldest.tree);
             }
-            running.push(Tracked { id, child });
+            running.push(Tracked { id, tree });
         }
         // The waiter that used to own the child now only reaps it when it
         // exits on its own; a stop takes it out of the list first.
@@ -221,7 +228,7 @@ impl AudioPlayer for ProcessAudioPlayer {
                 let Some(position) = running.iter().position(|tracked| tracked.id == id) else {
                     return;
                 };
-                if !matches!(running[position].child.try_wait(), Ok(None)) {
+                if !running[position].tree.is_running() {
                     running.remove(position);
                     return;
                 }
@@ -230,21 +237,26 @@ impl AudioPlayer for ProcessAudioPlayer {
         Ok(())
     }
 
-    /// An external player process cannot be faded from outside: it is killed
-    /// (measured 2.0 ms p50 for kill and wait, docs/audio-backend-spike.adoc)
-    /// and reaped off-thread, and the outcome says so.
+    /// An external player process cannot be faded from outside: its whole
+    /// process tree is killed (a launcher shim's child included, #570) and the
+    /// outcome says so only when the tree is known to be gone; otherwise it is
+    /// [`AudioStopOutcome::TreeUnconfirmed`]. Bounded (`CONFIRM_BOUND`), never
+    /// waits on a stuck process.
     fn stop(&self, fade_ms: u32) -> Result<AudioStopOutcome, EngineError> {
         let _ = fade_ms;
         let taken: Vec<Tracked> = std::mem::take(&mut *lock_running(&self.running));
         let mut ended = false;
+        let mut unconfirmed = false;
         for mut tracked in taken {
-            if matches!(tracked.child.try_wait(), Ok(None)) {
-                let _ = tracked.child.kill();
+            if tracked.tree.is_running() {
                 ended = true;
+                unconfirmed |= tracked.tree.kill() == TreeEnd::Unconfirmed;
             }
-            reap(tracked.child);
+            end_tree(tracked.tree);
         }
-        Ok(if ended {
+        Ok(if unconfirmed {
+            AudioStopOutcome::TreeUnconfirmed
+        } else if ended {
             AudioStopOutcome::HardStopped
         } else {
             AudioStopOutcome::NothingPlaying
@@ -256,9 +268,12 @@ fn lock_running(running: &Mutex<Vec<Tracked>>) -> std::sync::MutexGuard<'_, Vec<
     running.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn reap(mut child: Child) {
+/// Kill what is left of a tree and reap it off-thread (a no-op for a tree
+/// that already ended; dropping a still-running tree also ends it).
+fn end_tree(mut tree: ProcessTree) {
     thread::spawn(move || {
-        let _ = child.wait();
+        let _ = tree.kill();
+        let _ = tree.wait();
     });
 }
 

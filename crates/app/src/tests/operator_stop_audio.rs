@@ -10,6 +10,8 @@ use std::time::Instant;
 enum Backend {
     Hard,
     NoStop,
+    /// The player tree was killed but not confirmed gone (#570).
+    Unconfirmed,
     Failing,
     /// `stop` blocks until the test releases it.
     Hang,
@@ -50,6 +52,7 @@ impl AudioOutput for SpyAudio {
         match self.backend {
             Backend::Hard => Ok(AudioStopOutcome::HardStopped),
             Backend::NoStop => Ok(AudioStopOutcome::Unsupported),
+            Backend::Unconfirmed => Ok(AudioStopOutcome::TreeUnconfirmed),
             Backend::Failing => Err(EngineError::new(
                 EngineErrorKind::Unavailable,
                 "audio device unavailable",
@@ -132,6 +135,7 @@ fn an_output_that_cannot_stop_is_reported_as_unsupported_never_as_success() {
     for (backend, token) in [
         (Backend::NoStop, "unsupported"),
         (Backend::Failing, "failed"),
+        (Backend::Unconfirmed, "tree_unconfirmed"),
     ] {
         let (audio, _release) = SpyAudio::new(backend);
         let mut app = plain_app(Box::new(audio), RecordingAvatar::default());

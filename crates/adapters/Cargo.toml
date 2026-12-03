@@ -36,6 +36,7 @@ sherpa-tts = ["dep:sherpa-onnx"]
 
 [dependencies]
 aivtuber-domain = { path = "../domain" }
+aivtuber-proctree = { path = "../proctree" }
 base64 = "0.23.1"
 # NFKC for the screen-caption producer (#90 S1b). Already in Cargo.lock through
 # url -> idna; no new package, only a direct edge (docs/supply-chain.adoc).
@@ -101,3 +102,7 @@ path = "src/bin/twitch-chat-ingress.rs"
 [[bin]]
 name = "youtube-chat-ingress"
 path = "src/bin/youtube-chat-ingress.rs"
+
+[[bin]]
+name = "audio-player-double"
+path = "src/bin/audio-player-double.rs"
