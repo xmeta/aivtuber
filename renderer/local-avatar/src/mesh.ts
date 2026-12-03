@@ -1,0 +1,72 @@
+import { loadMeshAvatar, PARAMS } from "mesh-avatar";
+import { AvatarState, MAX_STEP_S } from "./avatar-state";
+import { MESH_PROFILE_ID, meshPose } from "./mesh-profile";
+import { MAX_MODEL_BYTES, meshModelUrl, sha256Hex, tokenProblem, tokenProblemMessage } from "./model-source";
+import { showAvatarProblem } from "./page-problem";
+import { connectRenderer } from "./renderer-connection";
+
+export async function startMeshRenderer(params: URLSearchParams): Promise<void> {
+  const token = params.get("token") ?? "";
+  const problem = tokenProblem(token);
+  if (problem !== null) {
+    showAvatarProblem("token-problem", tokenProblemMessage(problem));
+    return;
+  }
+  const url = meshModelUrl(params.get("model") ?? "", token);
+  const idle = params.get("idle") !== "0";
+  try {
+    if (url === null) throw new Error("invalid 2D model filename");
+    const response = await fetch(url, { credentials: "omit", cache: "no-store", redirect: "error" });
+    if (response.status === 403) {
+      showAvatarProblem("token-problem", tokenProblemMessage("rejected"));
+      return;
+    }
+    if (!response.ok) throw new Error("2D model unavailable");
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength > MAX_MODEL_BYTES) throw new Error("2D model exceeds size limit");
+
+    const canvas = document.createElement("canvas");
+    canvas.id = "mesh-avatar";
+    document.body.append(canvas);
+    const avatar = await loadMeshAvatar(canvas, bytes, { manual: true, fit: "contain" });
+    const hash = await sha256Hex(bytes);
+    const { name, author, license } = avatar.package.manifest;
+    console.info("[local-avatar/mesh] model loaded", { sha256: hash, name, author, license });
+    // The runtime supplies the small ambient deformation, including breathing.
+    // Host commands remain the source of expressions, visemes, and gestures.
+    avatar.setAutoMotion(false);
+    avatar.setAutoIdle(false);
+    if (!idle) avatar.setSwayGain(0);
+    const still = idle ? {} : Object.fromEntries(PARAMS.map(({ id, def }) => [id, def]));
+    const state = new AvatarState();
+    const connection = connectRenderer(token, state, hash, MESH_PROFILE_ID);
+    let last: number | null = null;
+    let clock = 0;
+    let frame = 0;
+
+    if (params.get("debug") === "1") {
+      Object.defineProperty(window, "__avatarDebug", { value: Object.freeze({
+        snapshot: () => ({
+          profile: MESH_PROFILE_ID, ready: connection.controller.isReady, epoch: connection.controller.currentEpoch,
+          connected: connection.isConnected(), modelHash: hash, frame, idle, parameters: avatar.getParameters(),
+        }),
+      }) });
+    }
+    function tick(now: number): void {
+      const dt = last === null ? 0 : Math.min(MAX_STEP_S, Math.max(0, (now - last) / 1000));
+      last = now;
+      clock += dt;
+      state.step(dt);
+      avatar.setParameters({ ...still, ...meshPose(state, clock, idle) });
+      // Manual mode advances one frame at this delta without the engine's own RAF.
+      avatar.advance(dt, dt > 0 ? 1 / dt : undefined);
+      frame += 1;
+      connection.controller.onFrameRendered();
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  } catch (error) {
+    console.error("[local-avatar/mesh] model could not be loaded", error instanceof Error ? error.name : "Error");
+    showAvatarProblem("mesh-problem", "2D アバターを表示できません。指定した .mavatar ファイルと WebGL の設定を確認してください。");
+  }
+}

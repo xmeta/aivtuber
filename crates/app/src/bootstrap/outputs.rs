@@ -93,22 +93,47 @@ pub(crate) fn build_local_avatar_output(
         )?),
     };
     let page_dir = config.page_dir.clone();
+    let mesh_model = env_optional("AIVTUBER_LOCAL_AVATAR_MESH_MODEL");
+    if let Some(name) = &mesh_model {
+        let page_dir = page_dir
+            .as_deref()
+            .ok_or("AIVTUBER_LOCAL_AVATAR_MESH_MODEL requires AIVTUBER_LOCAL_AVATAR_PAGE_DIR")?;
+        if !valid_mesh_model_name(name) || !page_dir.join(name).is_file() {
+            return Err("AIVTUBER_LOCAL_AVATAR_MESH_MODEL must name a .mavatar file in the avatar page directory (ASCII letters, digits, dot, dash, underscore)".into());
+        }
+    }
     let server = LocalAvatarServer::start(config)?;
     // Kept for the avatar choice (#362): it tells the server which model to
     // serve; the handle is not authority for anything else.
-    *server_handle = Some((server.handle(), page_dir));
+    if mesh_model.is_none() {
+        *server_handle = Some((server.handle(), page_dir));
+    }
     let output = LocalAvatarOutput::new(server, runtime_avatar_authority()?);
+    let mut url = output.launch_url();
+    if let Some(name) = mesh_model {
+        // Validated above as URL-safe ASCII in a single path component.
+        url.push_str("&model=");
+        url.push_str(&name);
+    }
     // Deliberate operator console output: the launch URL carries the
     // per-launch secret and is the only way to hand it to OBS. Do not capture
     // stderr into shared logs.
     eprintln!(
-        "local avatar renderer URL (contains a per-launch secret, do not share or log): {}",
-        output.launch_url()
+        "local avatar renderer URL (contains a per-launch secret, do not share or log): {url}"
     );
     // Kept for the local panel's avatar link (#335); it only ever reaches the
     // page through an authenticated panel call.
-    *launch_url = Some(output.launch_url());
+    *launch_url = Some(url);
     Ok(Box::new(output))
+}
+
+fn valid_mesh_model_name(name: &str) -> bool {
+    name.strip_suffix(".mavatar").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    })
 }
 
 pub(crate) fn build_vts_avatar_output(

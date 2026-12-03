@@ -21,18 +21,20 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { AvatarState, MAX_STEP_S } from "./avatar-state";
-import { Controller, backoffMs } from "./controller";
 import { applyFraming, framedObsUrl, FRAMING_PREVIEW, framingPreviewUrl, readFraming } from "./framing";
 import { enableFramingControls } from "./framing-controls";
 import { blinkScaleForHost, idlePose, IDLE_BONES } from "./idle";
+import { showAvatarProblem } from "./page-problem";
 import { EXPRESSIONS, GAZE_ANGLES, PROFILE_ID, VISEME_EXPRESSIONS } from "./profile";
-import { MAX_FRAME_BYTES, encodeRendererFrame } from "./protocol";
+import { connectRenderer } from "./renderer-connection";
 import {
   RELOAD_POLL_MS,
+  MAX_MODEL_BYTES,
   activeIdUrl,
   activeModelUrl,
   modelIdFromHeader,
   MODEL_ID_HEADER,
+  sha256Hex,
   shouldReload,
   tokenProblem,
   tokenProblemMessage,
@@ -40,7 +42,6 @@ import {
   type TokenProblem,
 } from "./model-source";
 
-const MAX_MODEL_BYTES = 64 * 1024 * 1024; // same ceiling as the host's static server
 const params = new URLSearchParams(location.search);
 const token = params.get("token") ?? "";
 const debug = params.get("debug") === "1";
@@ -59,11 +60,6 @@ function resolveModelUrl(raw: string | null): URL {
   url.search = "";
   url.hash = "";
   return url;
-}
-
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // ---- scene ----------------------------------------------------------------
@@ -101,8 +97,7 @@ window.addEventListener("resize", fitViewport);
 
 const state = new AvatarState();
 let vrm: VRM | null = null;
-let controller: Controller | null = null;
-let ws: WebSocket | null = null;
+let connection: ReturnType<typeof connectRenderer> | null = null;
 let frameCount = 0;
 let animClockS = 0; // animation clock advanced by frame deltas, not wall time
 let lastTickMs: number | null = null;
@@ -153,29 +148,7 @@ function tick(nowMs: number): void {
   applyToModel(vrm, dt);
   renderer.render(scene, camera);
   frameCount += 1;
-  controller?.onFrameRendered();
-}
-
-// ---- connection -----------------------------------------------------------
-
-function connect(attempt: number): void {
-  const socket = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(token)}`);
-  ws = socket;
-  socket.onopen = () => {
-    controller?.onOpen();
-  };
-  socket.onmessage = (event) => {
-    if (typeof event.data === "string" && event.data.length <= MAX_FRAME_BYTES) {
-      controller?.onMessage(event.data);
-    }
-  };
-  socket.onclose = () => {
-    if (ws === socket) ws = null;
-    // A session that reached `ready` was healthy: restart the backoff.
-    const next = controller?.isReady ? 0 : attempt + 1;
-    controller?.onClose(); // snap to neutral before anything else
-    setTimeout(() => connect(next), backoffMs(next));
-  };
+  connection?.controller.onFrameRendered();
 }
 
 // ---- boot -----------------------------------------------------------------
@@ -248,15 +221,7 @@ function watchActiveModel(baseline: string | null): void {
 
 /** Visible, secret-free explanation on the page itself (OBS has no console). */
 function showTokenProblem(problem: TokenProblem): void {
-  const box = document.createElement("div");
-  box.id = "token-problem";
-  box.setAttribute("role", "alert");
-  box.textContent = tokenProblemMessage(problem);
-  box.style.cssText =
-    "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:2rem;" +
-    "box-sizing:border-box;text-align:center;font:600 1.25rem/1.6 system-ui,sans-serif;color:#fff;" +
-    "background:rgba(160,30,30,.92)";
-  document.body.append(box);
+  showAvatarProblem("token-problem", tokenProblemMessage(problem));
 }
 
 async function boot(): Promise<void> {
@@ -299,16 +264,7 @@ async function boot(): Promise<void> {
     return;
   }
 
-  controller = new Controller({
-    state,
-    newEpoch: () => crypto.randomUUID(),
-    modelHash,
-    profile: PROFILE_ID,
-    send: (frame) => {
-      if (ws !== null && ws.readyState === WebSocket.OPEN) ws.send(encodeRendererFrame(frame));
-    },
-  });
-  connect(0);
+  connection = connectRenderer(token, state, modelHash, PROFILE_ID);
 }
 
 function installDebugHook(model: VRM, modelHash: string): void {
@@ -317,12 +273,13 @@ function installDebugHook(model: VRM, modelHash: string): void {
     snapshot: () => {
       const em = model.expressionManager;
       const value = (vrmName: string): number => em?.getValue(vrmName) ?? 0;
+      const controller = connection?.controller;
       return {
         epoch: controller?.currentEpoch ?? null,
         lastSeq: controller?.lastAcceptedSeq ?? 0,
         ready: controller?.isReady ?? false,
         pendingAcks: controller?.pendingAckCount ?? 0,
-        connected: ws !== null && ws.readyState === WebSocket.OPEN,
+        connected: connection?.isConnected() ?? false,
         frame: frameCount,
         modelHash,
         expressions: Object.fromEntries(

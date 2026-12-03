@@ -1,5 +1,5 @@
 // Where the avatar page gets its model and how it notices a change (#362).
-// Pure helpers, so bun can test them; main.ts does the fetching.
+// Shared model helpers. Fetching happens in the selected renderer.
 //
 // The host serves the *active* model at `/avatar/model.vrm` and its id (the
 // SHA-256 of the file) at `/avatar/active`, both only to a caller that presents
@@ -10,9 +10,21 @@
 export const ACTIVE_MODEL_PATH = "/avatar/model.vrm";
 export const ACTIVE_ID_PATH = "/avatar/active";
 export const MODEL_ID_HEADER = "x-avatar-model-id";
+export const MAX_MODEL_BYTES = 64 * 1024 * 1024; // same ceiling as the host
 /** How often the page asks for the active id. One small loopback request. */
 export const RELOAD_POLL_MS = 2000;
 const MODEL_ID = /^[0-9a-f]{64}$/;
+
+export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Match the single-file name accepted by the app's 2D startup setting. */
+export function meshModelUrl(name: string, token: string): string | null {
+  if (!name.endsWith(".mavatar") || name === ".mavatar" || /[^A-Za-z0-9._-]/.test(name)) return null;
+  return `/${name}?token=${encodeURIComponent(token)}`;
+}
 
 /** The active model's URL. `fallback` asks for the shipped sample instead. */
 export function activeModelUrl(token: string, fallback: boolean): string {

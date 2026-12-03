@@ -6,6 +6,7 @@
       "name": "aivtuber-local-avatar-renderer",
       "dependencies": {
         "@pixiv/three-vrm": "3.5.5",
+        "mesh-avatar": "0.9.0",
         "three": "0.187.0",
       },
       "devDependencies": {
@@ -120,6 +121,8 @@
     "lightningcss-win32-arm64-msvc": ["lightningcss-win32-arm64-msvc@1.33.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA=="],
 
     "lightningcss-win32-x64-msvc": ["lightningcss-win32-x64-msvc@1.33.0", "", { "os": "win32", "cpu": "x64" }, "sha512-OlEICDx/Xl0FqSp4bry8zFnCvGpig3Gl4gCquvYwHuqJKEC1+n9NgDniFvqHGmMv1ZkqDJrDqKKSykTDX+ehuA=="],
+
+    "mesh-avatar": ["mesh-avatar@0.9.0", "", { "dependencies": { "fflate": "^0.8.3" } }, "sha512-djAzEZ8Ij9/0zF/GdYbvAZ+LQqlCCXLdnn4xHzlKCPFtmqntL4ca9grZ9KzxPZtOmXE6BiWu31wIUkpd+g/4Mg=="],
 
     "meshoptimizer": ["meshoptimizer@1.1.1", "", {}, "sha512-oRFNWJRDA/WTrVj7NWvqa5HqE1t9MYDj2VaWirQCzCCrAd2GHrqR/sQezCxiWATPNlKTcRaPRHPJwIRoPBAp5g=="],
 
