@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "camera": { "x": 0, "y": 0, "scale": 0.15 },
+  "bindings": {
+    "headX": [{"parameter":"Head:: Yaw-Pitch","axis":0,"scale":1}],
+    "headY": [{"parameter":"Head:: Yaw-Pitch","axis":1,"scale":1}],
+    "gazeX": [{"parameter":"Eye:: Right:: Move","axis":0,"scale":1},{"parameter":"Eye:: Left:: Move","axis":0,"scale":1}],
+    "gazeY": [{"parameter":"Eye:: Right:: Move Y","axis":0,"scale":1},{"parameter":"Eye:: Left:: Move Y","axis":0,"scale":1}],
+    "mouthOpen": [{"parameter":"Mouth:: Shape","axis":1,"scale":-1}],
+    "mouthForm": [{"parameter":"Mouth:: Width","axis":0,"scale":1}],
+    "breath": [{"parameter":"Breath","axis":0,"scale":1}],
+    "browY": [{"parameter":"Brow:: Left:: Lift","axis":0,"scale":1},{"parameter":"Brow:: Right:: Lift","axis":0,"scale":1}]
+  }
+}

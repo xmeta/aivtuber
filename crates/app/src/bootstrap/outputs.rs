@@ -105,22 +105,82 @@ pub(crate) fn build_local_avatar_output(
         )?),
     };
     let page_dir = config.page_dir.clone();
+    let mesh_model = env_optional("AIVTUBER_LOCAL_AVATAR_MESH_MODEL");
+    let inochi_model = env_optional("AIVTUBER_LOCAL_AVATAR_INOCHI_MODEL");
+    if mesh_model.is_some() && inochi_model.is_some() {
+        return Err(
+            "select either AIVTUBER_LOCAL_AVATAR_MESH_MODEL or AIVTUBER_LOCAL_AVATAR_INOCHI_MODEL"
+                .into(),
+        );
+    }
+    if let Some(name) = &inochi_model {
+        let page_dir = page_dir
+            .as_deref()
+            .ok_or("AIVTUBER_LOCAL_AVATAR_INOCHI_MODEL requires AIVTUBER_LOCAL_AVATAR_PAGE_DIR")?;
+        if !valid_inochi_model_name(name) {
+            return Err("AIVTUBER_LOCAL_AVATAR_INOCHI_MODEL must name a .inp or .inx file in the avatar page directory (ASCII letters, digits, dot, dash, underscore; at most 128 bytes)".into());
+        }
+        let root = page_dir.canonicalize()?;
+        let file = root.join(name).canonicalize()?;
+        let meta = file.metadata()?;
+        if !file.starts_with(&root) || !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+            return Err("Inochi2D model must be a local file of at most 64 MiB inside the avatar page directory".into());
+        }
+    }
+    if let Some(name) = &mesh_model {
+        let page_dir = page_dir
+            .as_deref()
+            .ok_or("AIVTUBER_LOCAL_AVATAR_MESH_MODEL requires AIVTUBER_LOCAL_AVATAR_PAGE_DIR")?;
+        if !valid_mesh_model_name(name) || !page_dir.join(name).is_file() {
+            return Err("AIVTUBER_LOCAL_AVATAR_MESH_MODEL must name a .mavatar file in the avatar page directory (ASCII letters, digits, dot, dash, underscore)".into());
+        }
+    }
     let server = LocalAvatarServer::start(config)?;
     // Kept for the avatar choice (#362): it tells the server which model to
     // serve; the handle is not authority for anything else.
-    *server_handle = Some((server.handle(), page_dir));
+    let handle = server.handle();
+    if let Some(name) = mesh_model.or(inochi_model) {
+        let model = page_dir
+            .as_deref()
+            .and_then(|root| aivtuber_app::inspect_local_model(root, &name))
+            .ok_or("unsupported or unreadable local 2D model")?;
+        handle.set_active_local_model(&model.name, &model.hash);
+    }
+    *server_handle = Some((handle, page_dir));
     let output = LocalAvatarOutput::new(server, runtime_avatar_authority()?);
+    let url = output.launch_url();
     // Deliberate operator console output: the launch URL carries the
     // per-launch secret and is the only way to hand it to OBS. Do not capture
     // stderr into shared logs.
     eprintln!(
-        "local avatar renderer URL (contains a per-launch secret, do not share or log): {}",
-        output.launch_url()
+        "local avatar renderer URL (contains a per-launch secret, do not share or log): {url}"
     );
     // Kept for the local panel's avatar link (#335); it only ever reaches the
     // page through an authenticated panel call.
-    *launch_url = Some(output.launch_url());
+    *launch_url = Some(url);
     Ok(Box::new(output))
+}
+
+fn valid_mesh_model_name(name: &str) -> bool {
+    name.strip_suffix(".mavatar").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    })
+}
+
+fn valid_inochi_model_name(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .strip_suffix(".inp")
+            .or_else(|| name.strip_suffix(".inx"))
+            .is_some_and(|stem| {
+                !stem.is_empty()
+                    && stem
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            })
 }
 
 pub(crate) fn build_vts_avatar_output(

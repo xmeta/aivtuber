@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode};
 use tungstenite::{Error as WsError, Message, WebSocket, http};
 
 const MAX_HEAD_BYTES: usize = 8192;
@@ -264,9 +264,49 @@ fn serve_static(
     if path == ACTIVE_MODEL_PATH || path == ACTIVE_MODEL_ID_PATH {
         return serve_active_model(stream, shared, path, query, head_only);
     }
+    let token_ok = valid_query_token(query, &shared.token);
+    if is_private_avatar_asset(Path::new(path)) && !token_ok {
+        return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
+    }
     let Some(file) = resolve(shared.config.page_dir.as_deref(), path) else {
         return respond(stream, "404 Not Found", "text/plain", b"", head_only);
     };
+    if is_private_avatar_asset(&file) && !token_ok {
+        return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
+    }
+    if is_inochi_asset(Path::new(path)) || is_inochi_asset(&file) {
+        let cap = if is_inochi_profile(Path::new(path)) || is_inochi_profile(&file) {
+            32 * 1024
+        } else {
+            MAX_STATIC_BYTES
+        };
+        let Ok(handle) = fs::File::open(&file) else {
+            return respond(stream, "404 Not Found", "text/plain", b"", head_only);
+        };
+        let Ok(meta) = handle.metadata() else {
+            return respond(stream, "404 Not Found", "text/plain", b"", head_only);
+        };
+        let len = meta.len();
+        if len > cap {
+            return respond(
+                stream,
+                "413 Payload Too Large",
+                "text/plain",
+                b"",
+                head_only,
+            );
+        }
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {len}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n",
+            content_type(&file)
+        );
+        let _ = stream.write_all(header.as_bytes());
+        if !head_only {
+            let _ = std::io::copy(&mut handle.take(len), stream);
+        }
+        let _ = stream.flush();
+        return;
+    }
     match fs::read(&file) {
         Ok(body) => {
             let ctype = content_type(&file);
@@ -285,6 +325,37 @@ fn serve_static(
         }
         Err(_) => respond(stream, "404 Not Found", "text/plain", b"", head_only),
     }
+}
+
+fn is_mesh_archive(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mavatar"))
+}
+
+fn is_inochi_profile(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".inp.json") || name.ends_with(".inx.json")
+        })
+}
+
+fn is_inochi_asset(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("inp") || ext.eq_ignore_ascii_case("inx"))
+        || is_inochi_profile(path)
+}
+
+fn is_private_avatar_asset(path: &Path) -> bool {
+    is_mesh_archive(path) || is_inochi_asset(path)
+}
+
+fn valid_query_token(query: &str, token: &str) -> bool {
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("token="))
+        .is_some_and(|t| ct_eq(t, token))
 }
 
 /// The page may talk to nothing but this origin (no CDN, no third-party
@@ -312,15 +383,11 @@ fn serve_active_model(
     query: &str,
     head_only: bool,
 ) {
-    let token_ok = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("token="))
-        .is_some_and(|t| ct_eq(t, &shared.token));
-    if !token_ok {
+    if !valid_query_token(query, &shared.token) {
         return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
     }
     // One lock: the id and the file always belong together.
-    let (file, id) = {
+    let (file, id, local_name, revision) = {
         let model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
         // `fallback=sample`: the page could not decode the active model and
         // asks for the shipped sample, still labelled with the active id so it
@@ -330,10 +397,19 @@ fn serve_active_model(
             Some(path) if !sample => Some(path.clone()),
             _ => resolve(shared.config.page_dir.as_deref(), "model.vrm"),
         };
-        (file, model.id.clone())
+        (
+            file,
+            model.id.clone(),
+            model.local_name.clone(),
+            shared.lock().selection_revision,
+        )
     };
     if path == ACTIVE_MODEL_ID_PATH {
-        let body = serde_json::json!({ "id": id }).to_string();
+        let body = match local_name {
+            Some(name) => serde_json::json!({ "id": id, "model": name, "revision": revision }),
+            None => serde_json::json!({ "id": id, "revision": revision }),
+        }
+        .to_string();
         return respond(
             stream,
             "200 OK",
@@ -407,6 +483,7 @@ fn deny(status: u16) -> ErrorResponse {
 
 fn websocket(stream: TcpStream, shared: &Arc<Shared>) {
     let claimed = Cell::new(false);
+    let revision = Cell::new(0);
     // The closure's `Result` type is dictated by tungstenite's `Callback`.
     #[allow(clippy::result_large_err)]
     let callback = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
@@ -426,10 +503,21 @@ fn websocket(stream: TcpStream, shared: &Arc<Shared>) {
             return Err(deny(403));
         }
         let mut inner = shared.lock();
+        // Managed pages bind their connection to the selection they loaded.
+        // Explicit diagnostic URLs and older clients omit the revision.
+        if let Some(value) = request
+            .uri()
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("revision=")))
+            && value.parse::<u64>().ok() != Some(inner.selection_revision)
+        {
+            return Err(deny(409));
+        }
         if inner.session_active {
             return Err(deny(409));
         }
         inner.session_active = true;
+        revision.set(inner.selection_revision);
         claimed.set(true);
         Ok(response)
     };
@@ -437,7 +525,7 @@ fn websocket(stream: TcpStream, shared: &Arc<Shared>) {
         .max_message_size(Some(MAX_FRAME_BYTES))
         .max_frame_size(Some(MAX_FRAME_BYTES));
     match tungstenite::accept_hdr_with_config(stream, callback, Some(config)) {
-        Ok(ws) => run_session(shared, ws),
+        Ok(ws) => run_session(shared, ws, revision.get()),
         Err(_) => {
             if claimed.get() {
                 shared.lock().session_active = false;
@@ -447,34 +535,41 @@ fn websocket(stream: TcpStream, shared: &Arc<Shared>) {
 }
 
 struct Session {
+    revision: u64,
     epoch: Option<String>,
     ready: bool,
     seq: u64,
     in_flight: VecDeque<u64>,
 }
 
-fn run_session(shared: &Arc<Shared>, mut ws: WebSocket<TcpStream>) {
+fn run_session(shared: &Arc<Shared>, mut ws: WebSocket<TcpStream>, revision: u64) {
     let _ = ws.get_mut().set_read_timeout(Some(POLL));
     let _ = ws.get_mut().set_write_timeout(Some(Duration::from_secs(1)));
     {
         let mut inner = shared.lock();
         // Anything queued belongs to a previous connection/epoch: never replay.
         inner.purge(DropReason::StaleEpoch);
-        inner.health.state = LocalAvatarState::Handshaking;
+        if inner.selection_revision == revision {
+            inner.health.state = LocalAvatarState::Handshaking;
+        }
         if inner.sessions_seen > 0 {
             inner.health.reconnects += 1;
         }
         inner.sessions_seen += 1;
     }
     let mut session = Session {
+        revision,
         epoch: None,
         ready: false,
         seq: 0,
         in_flight: VecDeque::new(),
     };
-    while !shared.shutdown.load(Ordering::SeqCst) {
+    while !shared.shutdown.load(Ordering::SeqCst) && shared.lock().selection_revision == revision {
         match ws.read() {
             Ok(Message::Text(text)) => {
+                if shared.lock().selection_revision != revision {
+                    break;
+                }
                 if on_frame(shared, &mut ws, &mut session, text.as_str()).is_err() {
                     break;
                 }
@@ -493,8 +588,20 @@ fn run_session(shared: &Arc<Shared>, mut ws: WebSocket<TcpStream>) {
             break;
         }
     }
-    let _ = ws.close(None);
+    let changed = shared.lock().selection_revision != revision;
+    // Managed pages wait for their selection poll instead of repeatedly
+    // attempting to reconnect a revision the host has already invalidated.
+    let close = changed.then(|| CloseFrame {
+        code: CloseCode::Library(4001),
+        reason: "selection changed".into(),
+    });
+    let _ = ws.close(close);
     let mut inner = shared.lock();
+    if inner.selection_revision != revision {
+        for _ in session.in_flight {
+            inner.drop_one(DropReason::StaleEpoch);
+        }
+    }
     inner.purge(DropReason::StaleEpoch);
     inner.health.state = LocalAvatarState::Disconnected;
     inner.renderer_model = None;
@@ -521,7 +628,11 @@ fn on_frame(
                 return Err(());
             }
             session.epoch = Some(epoch);
-            shared.lock().renderer_model = Some(model_hash);
+            let mut inner = shared.lock();
+            if inner.selection_revision != session.revision {
+                return Err(());
+            }
+            inner.renderer_model = Some(model_hash);
         }
         RendererFrame::Ready { epoch } => {
             if session.ready || session.epoch.as_deref() != Some(epoch.as_str()) {
@@ -529,7 +640,13 @@ fn on_frame(
                 return Err(());
             }
             session.ready = true;
-            shared.lock().health.state = LocalAvatarState::Ready;
+            {
+                let mut inner = shared.lock();
+                if inner.selection_revision != session.revision {
+                    return Err(());
+                }
+                inner.health.state = LocalAvatarState::Ready;
+            }
             // First frame of the epoch: snap to a known state.
             send(shared, ws, session, WireCommand::Reset {})?;
         }
@@ -549,6 +666,9 @@ fn settle(
     reject: Option<super::RejectReason>,
 ) {
     let mut inner = shared.lock();
+    if inner.selection_revision != session.revision {
+        return;
+    }
     let known = session.epoch.as_deref() == Some(epoch)
         && session
             .in_flight
@@ -571,6 +691,9 @@ fn send(
     session: &mut Session,
     cmd: WireCommand,
 ) -> Result<(), ()> {
+    if shared.lock().selection_revision != session.revision {
+        return Err(());
+    }
     let epoch = session.epoch.clone().ok_or(())?;
     session.seq += 1;
     let json = HostFrame::new(&epoch, session.seq, cmd).to_json();
@@ -585,6 +708,9 @@ fn pump(shared: &Shared, ws: &mut WebSocket<TcpStream>, session: &mut Session) -
     loop {
         let next = {
             let mut inner = shared.lock();
+            if inner.selection_revision != session.revision {
+                return Err(());
+            }
             if session.in_flight.len() >= MAX_IN_FLIGHT {
                 inner.health.state = LocalAvatarState::Degraded;
                 return Ok(());

@@ -10,6 +10,7 @@ import {
   activeIdUrl,
   activeModelUrl,
   modelIdFromHeader,
+  parseActiveSelection,
   shouldReload,
   tokenProblem,
   tokenProblemMessage,
@@ -18,6 +19,19 @@ import { PROFILE_ID } from "../src/profile";
 import { decodeHostFrame, type RendererFrame } from "../src/protocol";
 
 const HASH = "a".repeat(64);
+
+test("active selection accepts bounded model names and revisions only", () => {
+  expect(parseActiveSelection({ id: HASH })).toEqual({ id: HASH, model: null });
+  for (const model of ["aka.inx", "aka.inp", "model.mavatar"]) {
+    expect(parseActiveSelection({ id: HASH, model, revision: 3 })).toEqual({ id: HASH, model, revision: 3 });
+  }
+  for (const model of ["../aka.inx", "/aka.inx", "https://a.inx", ".inp", "a.vrm", "a.inx\n", "x".repeat(125) + ".inx"]) {
+    expect(parseActiveSelection({ id: HASH, model })).toBeNull();
+  }
+  for (const revision of [-1, 1.5, "1", Number.MAX_SAFE_INTEGER + 1]) {
+    expect(parseActiveSelection({ id: HASH, revision })).toBeNull();
+  }
+});
 
 function harness() {
   const sent: RendererFrame[] = [];

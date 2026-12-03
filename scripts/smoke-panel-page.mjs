@@ -61,6 +61,12 @@ const types = {
 
 const requests = [];
 let muted = false;
+const sampleHash = "a".repeat(64);
+const localModels = [
+  { choice: "b".repeat(64), name: "aka.inx", hash: "c".repeat(64), size: 1024 },
+  { choice: "d".repeat(64), name: "model.mavatar", hash: "e".repeat(64), size: 1024 },
+];
+let active = "sample";
 
 function state() {
   return {
@@ -74,6 +80,12 @@ function state() {
       content_queue: 0,
       scheduler_items: 0,
       generation_active: false,
+      avatar_model: {
+        active, active_id: localModels.find(m => m.choice === active)?.hash ?? sampleHash,
+        credit: null, sample: { id: sampleHash, size: 1024, name: "Sample", warnings: [], meta: null },
+        models: [], local_models: localModels, pending: null, max_models: 5,
+        max_upload_bytes: 64 * 1024 * 1024, renderer_model: null, last_error: null, save_error: null,
+      },
     },
     replies: [],
     avatar_url: null,
@@ -100,6 +112,18 @@ const server = createServer((request, response) => {
     }
     if (url.pathname === "/api/stop" && request.method === "POST") {
       return json(response, { ok: true, detail: "stopped 0 items" });
+    }
+    if (url.pathname === "/api/avatar/select" && request.method === "POST") {
+      let body = "";
+      request.on("data", chunk => { body += chunk; if (body.length > 1024) request.destroy(); });
+      request.on("end", () => {
+        let id;
+        try { id = JSON.parse(body).id; } catch { return json(response, {}, 400); }
+        if (id !== "sample" && !localModels.some(m => m.choice === id)) return json(response, {}, 400);
+        active = id;
+        return json(response, { ok: true, detail: "selected" });
+      });
+      return;
     }
     return json(response, {}, 404);
   }
@@ -371,6 +395,22 @@ try {
     const unauthenticated = requests.filter((request) => !request.secret);
     assert(unauthenticated.length === 0, `requests without the secret: ${JSON.stringify(unauthenticated)}`);
     return `${requests.length} requests`;
+  });
+  await step("the avatar library switches both local formats and returns to the sample", async () => {
+    const rows = `[...document.querySelectorAll("#avatar-models .model-row")].map(row => ({label: row.textContent, active: row.classList.contains("active"), removeHidden: row.querySelectorAll("button")[1].hidden}))`;
+    await waitFor("local choices", rows, value => value?.length === 3);
+    for (const model of [...localModels, {choice:"sample", name:"サンプル"}]) {
+      const label = JSON.stringify(model.name);
+      const clicked = await evaluate(`(() => { const row = [...document.querySelectorAll("#avatar-models .model-row")].find(r => r.textContent.includes(${label})); if (!row) return false; row.querySelector("button").click(); return true; })()`);
+      assert(clicked, "model row not found");
+      await waitFor("active model", rows, value => value?.some(r => r.active && r.label.includes(model.name)));
+      assert(active === model.choice, "wrong opaque choice sent");
+    }
+    const choices = await evaluate(rows);
+    assert(choices.every(row => row.removeHidden), "local model delete button exposed");
+    assert(requests.filter(r => r.path === "/api/avatar/select").length === 3 &&
+      requests.filter(r => r.path === "/api/avatar/select").every(r => r.secret), "selection not authenticated");
+    return "3 authenticated selections";
   });
 } catch (error) {
   failures += 1;

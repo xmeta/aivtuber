@@ -11,6 +11,10 @@ node_modules/
 # are never committed (model licenses are independent of the code license).
 /renderer/local-avatar/dist/
 *.vrm
+*.inp
+*.inx
+*.inp.json
+*.inx.json
 /renderer/local-avatar/smoke/.cache/
 /renderer/local-avatar/smoke/out/
 
