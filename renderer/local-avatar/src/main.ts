@@ -22,7 +22,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { AvatarState, MAX_STEP_S } from "./avatar-state";
 import { Controller, backoffMs } from "./controller";
-import { applyFraming, FRAMING_PREVIEW, readFraming } from "./framing";
+import { applyFraming, framedObsUrl, FRAMING_PREVIEW, framingPreviewUrl, readFraming } from "./framing";
 import { enableFramingControls } from "./framing-controls";
 import { blinkScaleForHost, idlePose, IDLE_BONES } from "./idle";
 import { EXPRESSIONS, GAZE_ANGLES, PROFILE_ID, VISEME_EXPRESSIONS } from "./profile";
@@ -233,7 +233,12 @@ function watchActiveModel(baseline: string | null): void {
     fetch(activeIdUrl(token), { credentials: "omit", cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((body: unknown) => {
-        if (shouldReload(baseline, body)) location.reload();
+        if (!shouldReload(baseline, body)) return;
+        if (framingPreview) {
+          // Keep unsaved pan/zoom when the operation panel changes the model.
+          history.replaceState(null, "", framingPreviewUrl(framedObsUrl(location.href, framing)));
+        }
+        location.reload();
       })
       .catch(() => {
         // the host is restarting or busy; the next poll tries again

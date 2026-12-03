@@ -15,6 +15,9 @@ test("the preview and copied URL preserve model, idle and token settings", () =>
   const copied = framedObsUrl(preview, frame);
   expect(copied).toBe(`${original}&frameX=-0.125&frameY=0.25&zoom=1.5`);
   expect(readFraming(new URL(copied).searchParams)).toEqual(frame);
+  const reloaded = new URL(framingPreviewUrl(copied));
+  expect(reloaded.searchParams.get("framing")).toBe("1");
+  expect(readFraming(reloaded.searchParams)).toEqual(frame);
   expect(framedObsUrl(framingPreviewUrl(copied), DEFAULT_FRAMING)).toBe(original);
 });
 
