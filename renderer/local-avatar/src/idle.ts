@@ -72,14 +72,20 @@ export const REST_LOWER_ARM_FLEX_Y = 0.22; // forearm bend
 export const REST_HAND_Z = 0.1; // relaxed wrist, toward the thigh
 export const REST_SHOULDER_DROP_Z = 0.05;
 
-// Breathing.
-export const BREATH_PERIOD_S = 4.0;
-export const BREATH_CHEST_X = 0.03;
-export const BREATH_SPINE_X = 0.02;
-export const BREATH_SHOULDER_LIFT_Z = 0.012;
-export const BREATH_ARM_Z = 0.008;
-export const BREATH_DEPTH_PERIOD_S = 23; // slow modulation of breath depth
-export const BREATH_DEPTH_MIN = 0.8;
+// Breathing: short inhale, longer exhale, then a relaxed pause.
+const BREATH_PERIOD_S = 4;
+const BREATH_INHALE_END = 0.35;
+const BREATH_EXHALE_END = 0.9;
+const BREATH_CLOCK_DRIFT_S = 0.6;
+const BREATH_CLOCK_DRIFT_PERIOD_S = 23;
+const BREATH_DEPTH_MIN = 0.8;
+const BREATH_CHEST_X = 0.038;
+const BREATH_SPINE_X = 0.025;
+const BREATH_SHOULDER_LIFT_Z = 0.028;
+const BREATH_ARM_Z = 0.012;
+const BREATH_NECK_COUNTER_TILT_X = 0.016;
+const BREATH_NECK_DELAY_S = 0.18;
+const BREATH_SPEAKING_SCALE = 0.55;
 
 // Weight-shift sway (incommensurate periods).
 export const SWAY_HIPS_ROLL_Z = 0.025;
@@ -164,6 +170,16 @@ const smoothstep = (x: number): number => {
 };
 /// Fixed phase per named channel so sines do not all start at zero together.
 const phase = (channel: number): number => hash01(channel, 7) * TAU;
+
+function breathCycle(tS: number): number {
+  if (tS <= 0) return 0;
+  // The clock drifts smoothly so adjacent breaths differ in length.
+  const drift = BREATH_CLOCK_DRIFT_S * sine(tS, BREATH_CLOCK_DRIFT_PERIOD_S, 0);
+  const progress = ((tS + drift) / BREATH_PERIOD_S) % 1;
+  const inhale = smoothstep(progress / BREATH_INHALE_END);
+  const exhale = smoothstep((progress - BREATH_INHALE_END) / (BREATH_EXHALE_END - BREATH_INHALE_END));
+  return inhale * (1 - exhale);
+}
 
 // ---- blinks -------------------------------------------------------------------
 
@@ -263,16 +279,17 @@ export function idlePose(tS: number, input: IdleInput): IdlePose {
   if (!input.enabled || !Number.isFinite(tS) || tS < 0) return clampPose(p);
   const speaking = Number.isFinite(input.speaking) ? clamp(input.speaking, 0, 1) : 0;
 
-  // Breathing: smooth raised-cosine, 0 (exhaled) .. 1 (inhaled), slow depth variation.
-  const depth = BREATH_DEPTH_MIN + (1 - BREATH_DEPTH_MIN) * (0.5 + 0.5 * sine(tS, BREATH_DEPTH_PERIOD_S, phase(1)));
-  const breath = 0.5 - 0.5 * Math.cos((TAU * tS) / BREATH_PERIOD_S);
-  const b = breath * depth;
+  const depth = BREATH_DEPTH_MIN + (1 - BREATH_DEPTH_MIN) * (0.5 + 0.5 * sine(tS, BREATH_CLOCK_DRIFT_PERIOD_S, phase(1)));
+  const breathStrength = depth * (1 - (1 - BREATH_SPEAKING_SCALE) * speaking);
+  const b = breathCycle(tS) * breathStrength;
   p.chest.x -= BREATH_CHEST_X * b;
   p.spine.x -= BREATH_SPINE_X * b;
   p.leftShoulder.z += BREATH_SHOULDER_LIFT_Z * b;
   p.rightShoulder.z -= BREATH_SHOULDER_LIFT_Z * b;
   p.leftUpperArm.z -= BREATH_ARM_Z * b;
   p.rightUpperArm.z += BREATH_ARM_Z * b;
+  // Counter the torso tilt a little later so the head follows without a nod.
+  p.neck.x += BREATH_NECK_COUNTER_TILT_X * breathCycle(tS - BREATH_NECK_DELAY_S) * breathStrength;
 
   // Weight shift.
   p.hips.z += SWAY_HIPS_ROLL_Z * sine(tS, SWAY_HIPS_ROLL_PERIOD_S, phase(2));
