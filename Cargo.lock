@@ -185,6 +185,7 @@ dependencies = [
  "tar",
  "ureq 3.4.2",
  "url",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

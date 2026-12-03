@@ -145,7 +145,7 @@ pub fn key_from_environment_or_prompt() -> io::Result<ApiKey> {
 }
 
 fn prompt_key() -> io::Result<String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let _terminal = KeyTerminalMode::enter()?;
     cliclack::password("OpenRouter APIキー（入力は非表示） / OpenRouter API key (hidden)")
         .validate(|value: &String| ApiKey::parse(value).map(|_| ()))
@@ -178,6 +178,48 @@ impl Drop for KeyTerminalMode {
         use rustix::termios::{OptionalActions, tcsetattr};
 
         let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+    }
+}
+
+#[cfg(windows)]
+struct KeyTerminalMode {
+    input: windows_sys::Win32::Foundation::HANDLE,
+    original: u32,
+}
+
+#[cfg(windows)]
+impl KeyTerminalMode {
+    fn enter() -> io::Result<Self> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_PROCESSED_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+
+        // SAFETY: Use the process-owned standard input handle without closing
+        // it. GetConsoleMode takes a writable pointer to a single u32 and
+        // rejects invalid or non-console handles.
+        let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut original = 0;
+        if unsafe { GetConsoleMode(input, &mut original) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // console disables processed input for each key read. Keep it off
+        // between reads so Ctrl+C goes to the prompt rather than the process.
+        // SAFETY: The handle was verified by GetConsoleMode, and this changes
+        // only the processed-input bit.
+        if unsafe { SetConsoleMode(input, original & !ENABLE_PROCESSED_INPUT) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { input, original })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for KeyTerminalMode {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::SetConsoleMode;
+
+        // SAFETY: Restore the mode read from this same standard input handle.
+        unsafe { SetConsoleMode(self.input, self.original) };
     }
 }
 
