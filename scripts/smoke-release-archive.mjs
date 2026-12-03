@@ -245,7 +245,7 @@ try {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const path = join(dir, entry.name);
         if (entry.isDirectory()) walk(path);
-        else if (/\.(vrm|gguf|onnx|safetensors|opus|wav|ogg|mp3)$/i.test(entry.name)) hits.push(entry.name);
+        else if (/\.(vrm|mavatar|gguf|onnx|safetensors|opus|wav|ogg|mp3)$/i.test(entry.name)) hits.push(entry.name);
       }
     };
     walk(root);
