@@ -68,6 +68,63 @@ describe("bounds", () => {
   });
 });
 
+describe("breathing", () => {
+  test("each cycle has a shorter inhale, a longer exhale, and a short rest", () => {
+    const cycles: { start: number; peak: number; end: number }[] = [];
+    let start = 0;
+    let peak = 0;
+    let peakDepth = 0;
+    let previous = 0;
+    for (let i = 0; i < 30 * HZ; i++) {
+      const depth = -idlePose(i / HZ, ON).chest.x;
+      expect(Math.abs(depth - previous)).toBeLessThan(0.002);
+      if (previous <= 0.0001 && depth > 0.0001) {
+        start = i / HZ;
+        peakDepth = 0;
+      }
+      if (depth > peakDepth) {
+        peakDepth = depth;
+        peak = i / HZ;
+      }
+      if (previous > 0.0001 && depth <= 0.0001) cycles.push({ start, peak, end: i / HZ });
+      previous = depth;
+    }
+    expect(cycles.length).toBeGreaterThanOrEqual(7);
+    const periods = cycles.slice(1).map((c, i) => c.start - cycles[i]!.start);
+    for (const [i, period] of periods.entries()) {
+      const { start, peak, end } = cycles[i]!;
+      expect(peak - start).toBeLessThan(end - peak);
+      expect(period - (end - start)).toBeGreaterThan(0.25);
+      expect(period).toBeGreaterThan(3.4);
+      expect(period).toBeLessThan(4.9);
+    }
+    expect(Math.max(...periods) - Math.min(...periods)).toBeGreaterThan(0.7);
+  });
+
+  test("speech blends the shoulder lift and the delayed neck follows the torso", () => {
+    let shoulderPeak = 0;
+    let neckPeak = 0;
+    let maxShoulder = 0;
+    let maxNeck = 0;
+    for (let i = 0; i < 3 * HZ; i++) {
+      const t = i / HZ;
+      const quiet = idlePose(t, ON);
+      const talking = idlePose(t, { enabled: true, speaking: 1 });
+      const half = idlePose(t, { enabled: true, speaking: 0.5 });
+      const shoulder = quiet.leftShoulder.z - talking.leftShoulder.z;
+      const neck = quiet.neck.x - talking.neck.x;
+      expect(half.leftShoulder.z).toBeCloseTo((quiet.leftShoulder.z + talking.leftShoulder.z) / 2, 10);
+      expect(quiet.leftShoulder.z).toBeCloseTo(-quiet.rightShoulder.z, 10);
+      if (shoulder > maxShoulder) { maxShoulder = shoulder; shoulderPeak = t; }
+      if (neck > maxNeck) { maxNeck = neck; neckPeak = t; }
+    }
+    expect(maxShoulder).toBeGreaterThan(0.008);
+    expect(maxNeck).toBeGreaterThan(0.004);
+    expect(neckPeak - shoulderPeak).toBeGreaterThan(0.1);
+    expect(neckPeak - shoulderPeak).toBeLessThan(0.25);
+  });
+});
+
 describe("blinks", () => {
   const slots = Array.from({ length: 2000 }, (_, k) => blinkSlot(k));
   test("intervals between blinks are 2-6 s and irregular", () => {
