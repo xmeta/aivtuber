@@ -264,9 +264,16 @@ fn serve_static(
     if path == ACTIVE_MODEL_PATH || path == ACTIVE_MODEL_ID_PATH {
         return serve_active_model(stream, shared, path, query, head_only);
     }
+    let token_ok = valid_query_token(query, &shared.token);
+    if is_mesh_archive(Path::new(path)) && !token_ok {
+        return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
+    }
     let Some(file) = resolve(shared.config.page_dir.as_deref(), path) else {
         return respond(stream, "404 Not Found", "text/plain", b"", head_only);
     };
+    if is_mesh_archive(&file) && !token_ok {
+        return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
+    }
     match fs::read(&file) {
         Ok(body) => {
             let ctype = content_type(&file);
@@ -285,6 +292,18 @@ fn serve_static(
         }
         Err(_) => respond(stream, "404 Not Found", "text/plain", b"", head_only),
     }
+}
+
+fn is_mesh_archive(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mavatar"))
+}
+
+fn valid_query_token(query: &str, token: &str) -> bool {
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("token="))
+        .is_some_and(|t| ct_eq(t, token))
 }
 
 /// The page may talk to nothing but this origin (no CDN, no third-party
@@ -312,11 +331,7 @@ fn serve_active_model(
     query: &str,
     head_only: bool,
 ) {
-    let token_ok = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("token="))
-        .is_some_and(|t| ct_eq(t, &shared.token));
-    if !token_ok {
+    if !valid_query_token(query, &shared.token) {
         return respond(stream, "403 Forbidden", "text/plain", b"", head_only);
     }
     // One lock: the id and the file always belong together.

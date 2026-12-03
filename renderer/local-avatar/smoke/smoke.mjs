@@ -17,7 +17,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
-import { MODEL, ensureModel } from "./fetch-model.mjs";
+import { DEFAULT_MESH_MODEL_PATH, MESH_MODEL, MODEL, ensureModel } from "./fetch-model.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -106,6 +106,7 @@ function analyze(pngBuf) {
 const pageDir = mkdtempSync(join(tmpdir(), "local-avatar-smoke-"));
 cpSync(dist, pageDir, { recursive: true });
 copyFileSync(await ensureModel(), join(pageDir, "model.vrm"));
+copyFileSync(await ensureModel(DEFAULT_MESH_MODEL_PATH, MESH_MODEL), join(pageDir, "model.mavatar"));
 
 const host = spawn(bin, ["--page-dir", pageDir], { stdio: ["pipe", "pipe", "inherit"] });
 const replies = [];
@@ -244,6 +245,24 @@ try {
   const postPng = await page.screenshot({ omitBackground: true });
   writeFileSync(join(outDir, "after-reload.png"), postPng);
   check("avatar still drawn after reload", analyze(postPng).middleOpaque > 2000);
+
+  // 5. Exercise the 2D engine through the same Rust host and command path.
+  launchUrl.searchParams.set("model", "model.mavatar");
+  await page.goto(launchUrl.toString());
+  await until(async () => {
+    const s = await snap();
+    return s?.profile === "mesh-avatar@1" && s.ready && s.parameters.breath > 0.1;
+  }, "2D avatar renders and breathes");
+  check("2D archive hash and idle breathing", (await snap()).modelHash === MESH_MODEL.sha256);
+  const meshPng = await page.screenshot({ omitBackground: true });
+  writeFileSync(join(outDir, "mesh.png"), meshPng);
+  const meshImage = analyze(meshPng);
+  check("2D avatar draws on a transparent canvas", meshImage.corners.every((v) => v === 0) && meshImage.middleOpaque > 2000);
+  await run("2D expression", cmd("expression", { preset: "surprise", intensity: 1 }), (s) => s.parameters.browY > 0.8);
+  await run("2D vowel", cmd("viseme", { viseme: "oh", weight: 0.8 }), (s) => near(s.parameters.mouthOpen, 0.6) && near(s.parameters.mouthForm, 0.48));
+  await run("2D gaze", cmd("gaze", { target: "away" }), (s) => s.parameters.gazeX > 0.9);
+  await run("2D reset", cmd("reset"), (s) => s.parameters.mouthOpen === 0 && s.parameters.browY === 0 && Math.abs(s.parameters.gazeX) < 0.1);
+
   check("no page errors or CSP violations", problems.length === 0, [...new Set(problems)].slice(0, 5).join(" | "));
   exitCode = failures.length === 0 ? 0 : 1;
 } catch (error) {

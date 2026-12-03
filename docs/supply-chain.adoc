@@ -102,20 +102,20 @@ trigger).
 
 Issue: #219 (S3) · Decision: ADR-0003 decision 8 · CI job: `renderer` in `.github/workflows/ci.yml`
 
-`cargo deny` audits resolved Rust graphs only. The local VRM renderer is a separate npm project with its own `package.json` and `bun.lock` under `renderer/local-avatar/`; the root `package.json` and `bun.lock` are untouched. Its dependencies are therefore gated by the checks below, not by `cargo deny`.
+The local avatar renderer has its own `package.json` and `bun.lock` under `renderer/local-avatar/`. The renderer uses the npm checks below, and `cargo deny` audits the Rust graph.
 
 === Policy
 
 * *Exact pins.* Every entry in `dependencies` and `devDependencies` is an exact version (no ranges, no tags). The renderer's `package.json` pins the same `packageManager` Bun as the root, and the `renderer` job pins the same `bun-version`, which `scripts/validate-toolchain-pins.mjs` already enforces for every `bun-version:` in `ci.yml`.
 * *Frozen lockfile, no install hooks.* CI installs with `bun install --frozen-lockfile --ignore-scripts`. Do not refresh `bun.lock` implicitly. Regenerate it only with the pinned Bun (an older Bun cannot read a newer lockfile format; 1.3.14 writes `lockfileVersion` 1) and in a PR that says why.
 * *No CDN.* The bundle is built locally (`bun run build`); the page loads nothing from another origin, which the host's CSP (`default-src 'self'`) also enforces. `dist/` is not committed.
-* *Production dependencies* (what ships in the bundle) are `three` and `@pixiv/three-vrm`. A new production dependency needs the adoption record from `docs/reuse-first.adoc` section 5 in the PR.
+* *Production dependencies* are `three` and `@pixiv/three-vrm` for VRM, and `mesh-avatar` for 2D. A new production dependency needs the adoption record from `docs/reuse-first.adoc` section 5 in the PR.
 * *License allowlist.* `bun run check:licenses` (`renderer/local-avatar/scripts/check-licenses.mjs`, no dependencies) reads the installed `node_modules/*/package.json` and fails on any license outside `MIT`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `0BSD` (SPDX `OR` = any allowed, `AND` = all allowed). The runtime closure (what ships in the bundle) is held to the allowlist with no exceptions. Build/test-only tooling may carry an explicit exception in the script, each with a reason.
 * *Advisory audit.* `bun audit` (Bun 1.3.14 supports it) queries the npm advisory database for the locked tree, any severity, runtime and build tooling alike. Exceptions follow the same reason / owner / revisit procedure as section 4, recorded in this section, passed with `bun audit --ignore=<GHSA id>`, and re-reviewed whenever `bun.lock` changes.
 
-=== Current validation (2026-11)
+=== Current validation (2026-12)
 
-39 installed packages, 15 in the runtime closure (`three` 0.187.0, `@pixiv/three-vrm` 3.5.5 and its 6 `three-vrm-*` and 7 `types-*` packages), all `MIT`. `bun audit` reports one advisory, excepted below.
+17 packages in the runtime closure, all `MIT`. The VRM bundle uses `three` 0.187.0 and `@pixiv/three-vrm` 3.5.5 with their resolved dependencies. The 2D bundle uses `mesh-avatar` 0.9.0 and `fflate` 0.8.3. The release notice generator includes their license texts.
 
 *Active exception* (2026-11-18): `GHSA-fc5q-39xc-vjpf` (high, ReDoS in `picomatch` <=4.0.7 through repeated extglobs). Reason: build tooling only (`vite` › `tinyglobby` › `fdir` › `picomatch`), never in the shipped bundle, and it only matches glob patterns written in this repository; no patched release exists (4.0.7 is the latest). Owner: maintainers. Revisit: when a fixed `picomatch` is published (then update `bun.lock` and drop `--ignore`), or if any glob pattern becomes user-supplied.
 
@@ -129,6 +129,7 @@ Active advisory exceptions: none.
 
 * *Chromium for Playwright.* Installed by `node node_modules/playwright-core/cli.js install --with-deps chromium`; the browser build is determined by the exact-pinned `playwright-core` (1.65.0) and cached by the hash of `bun.lock`. It is test tooling only and never ships. *Owner:* #219. *Revisit:* when Playwright is bumped.
 * *Sample VRM model.* `smoke/fetch-model.mjs` downloads `VRM1_Constraint_Twist_Sample.vrm` from `pixiv/three-vrm` pinned to commit `3caf7a21ee68f0d5dfa363ab3d577450bbf60136` and refuses any file whose SHA-256 is not `12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2`. It is never committed; its license is the VRM metadata embedded in the file (see "Model and rights" in `docs/vts-obs-adapters.adoc` section 6).
+* *Sample 2D model.* The same smoke downloads the pinned Miko archive from AITuber OnAir and verifies its SHA-256. Miko © Yuki Shindo (AITuber OnAir). The archive is cached for testing under https://github.com/shinshin86/aituber-onair/blob/7bd62b50f6e824b96fe49d93aafc1970f4608982/demo/mesh-avatar-chat/MIKO_ASSET_TERMS.md[its own asset terms].
 
 == 9. sherpa-onnx (feature `sherpa-stt`, issue #92 S3b)
 

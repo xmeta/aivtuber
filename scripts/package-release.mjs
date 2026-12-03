@@ -68,9 +68,6 @@ export const BINARIES = [
   "youtube-chat-ingress",
 ];
 
-// The renderer's shipped runtime closure (docs/supply-chain.adoc section 8).
-const RENDERER_ROOT_DEPS = ["three", "@pixiv/three-vrm"];
-
 function fail(message) {
   console.error(`package-release: ${message}`);
   process.exit(1);
@@ -109,7 +106,7 @@ function resolveDep(name, fromDir, stop) {
 }
 
 /// Licence texts of the renderer's runtime closure (what is bundled into the
-/// page): walks dependencies from the two pinned production roots.
+/// page): walks dependencies from the pinned production roots.
 export function rendererNotices(rendererRoot) {
   const seen = new Map();
   const walk = (dir) => {
@@ -122,8 +119,9 @@ export function rendererNotices(rendererRoot) {
     }
   };
   const rootPkg = readJson(join(rendererRoot, "package.json"));
-  for (const name of RENDERER_ROOT_DEPS) {
-    if (!rootPkg.dependencies?.[name]) fail(`renderer package.json no longer lists production dependency ${name}`);
+  const roots = Object.keys(rootPkg.dependencies ?? {});
+  if (roots.length === 0) fail("renderer package.json has no production dependencies");
+  for (const name of roots) {
     const found = resolveDep(name, rendererRoot, dirname(rendererRoot));
     if (found === null) fail(`renderer node_modules is missing ${name}; run bun install --frozen-lockfile first`);
     seen.set(found, readJson(join(found, "package.json")));
