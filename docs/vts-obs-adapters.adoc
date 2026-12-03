@@ -171,6 +171,10 @@ The operation panel also has an 「OBS 用の URL をコピー」 button (#458) 
 . The page background and canvas are transparent (`alpha` canvas, `clear alpha 0`), so the avatar composites over your scene without a chroma key. Do not add a background color in OBS.
 . The page runs entirely in OBS's embedded browser (CEF/Chromium, WebGL2). It uses `requestAnimationFrame`, so its frame rate follows the Browser source's FPS setting.
 
+To adjust the framing, open 「構図を調整」 from the operation panel and size the preview window to the same aspect ratio as the OBS source. Drag to move the avatar and scroll over it to zoom. You can also focus the canvas and use the arrow keys and `+`/`-`. Double-click, press `0` on the canvas, or choose 「初期の構図に戻す」 to reset. Copy the adjusted URL from the preview and paste it into the OBS source. The preview uses an idle avatar and does not take the live renderer's connection, so you can leave OBS connected while composing the shot.
+
+The copied URL stores `frameX` and `frameY` as fractions of the viewport (`-0.5` to `0.5`, right and down are positive) and `zoom` as a scale (`0.5` to `3`). Defaults are centered at `zoom=1`. The live URL has no editing controls. After a runtime restart, use a fresh launch URL and either copy these three settings from the previous URL or adjust the framing again. Keep the tokenized URL private.
+
 OBS's own Browser Source was not run while writing this guide: the transparent output and rendering are verified in headless Chromium and system Edge (ADR-0003 assumption A-VRM-001 stays open until OBS is checked). Treat the first OBS run as part of the live smoke.
 
 === Model and rights
