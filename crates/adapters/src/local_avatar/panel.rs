@@ -80,7 +80,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -604,14 +604,33 @@ impl fmt::Debug for LocalPanelServer {
 impl LocalPanelServer {
     /// Binds 127.0.0.1 only. There is deliberately no bind-address option.
     pub fn start(config: LocalPanelConfig) -> Result<(Self, PanelInbox), EngineError> {
+        Self::start_with_fallback(config, false)
+    }
+
+    /// Like [`Self::start`]; with `fallback`, a busy port moves to a free
+    /// loopback port (#569). Origin, host check and launch URL use the bound
+    /// port.
+    pub fn start_with_fallback(
+        config: LocalPanelConfig,
+        fallback: bool,
+    ) -> Result<(Self, PanelInbox), EngineError> {
         let io_err = |what: &str, error: std::io::Error| {
             EngineError::new(
                 EngineErrorKind::Unavailable,
                 format!("local panel {what}: {error}"),
             )
         };
-        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, config.port))
-            .map_err(|e| io_err("bind", e))?;
+        let listener = super::bind_loopback(config.port, fallback).map_err(|e| {
+            let busy = e.kind() == std::io::ErrorKind::AddrInUse;
+            io_err(
+                "bind",
+                if busy {
+                    std::io::Error::new(e.kind(), format!("port {} is in use: {e}", config.port))
+                } else {
+                    e
+                },
+            )
+        })?;
         listener
             .set_nonblocking(true)
             .map_err(|e| io_err("listener", e))?;

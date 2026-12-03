@@ -14,6 +14,7 @@ fn start_panel(ingress: LocalControlIngress, secret: [u8; 32]) -> Panel {
             port: 0,
             page_dir: None,
             explicit: true,
+            port_fallback: false,
         },
         Arc::new(ingress),
         &secret,
@@ -567,4 +568,33 @@ fn the_state_is_the_status_snapshot_plus_recent_replies() {
         !body.contains(&panel.token),
         "the panel secret is never echoed"
     );
+}
+
+#[test]
+fn a_busy_panel_port_falls_back_and_opt_out_fails() {
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = holder.local_addr().unwrap().port();
+    let start = |port_fallback| {
+        PanelService::start(
+            &PanelSettings {
+                port: busy,
+                page_dir: None,
+                explicit: true,
+                port_fallback,
+            },
+            Arc::new(model_ingress()),
+            &[7; 32],
+            None,
+            None,
+            None,
+        )
+    };
+    let service = start(true).expect("falls back");
+    assert_ne!(service.local_port(), busy);
+    assert!(service.launch_url().starts_with(&format!(
+        "http://127.0.0.1:{}/#token=",
+        service.local_port()
+    )));
+    let message = start(false).err().expect("opt-out fails");
+    assert!(message.contains("is in use"), "{message}");
 }

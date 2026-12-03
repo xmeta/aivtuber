@@ -889,7 +889,10 @@ A small web page for the streamer who does not want a terminal for everyday cont
 |+true+ / +false+. Default: on in the local profile (+AIVTUBER_MODE=local+), off elsewhere. If it is only on by default and cannot start (for example its port is taken) the app logs +panel: not started+ and runs on; an explicit +AIVTUBER_PANEL=true+ makes that a startup error.
 
 |+AIVTUBER_PANEL_PORT+
-|TCP port on 127.0.0.1. Default +8766+ (the avatar page uses +8765+; +0+ picks a free port).
+|TCP port on 127.0.0.1. Default +8766+ (the avatar page uses +8765+; +0+ picks a free port). If the port is busy the app moves to a free loopback port for this launch (see +AIVTUBER_PORT_FALLBACK+).
+
+|+AIVTUBER_PORT_FALLBACK+
+|+true+ (default) / +false+. Applies to both the panel and the avatar page (+AIVTUBER_LOCAL_AVATAR_PORT+). When the configured port is already in use (and only then), the app tries the next 10 ports and then any free loopback port, prints one Japanese-and-English +port notice+ line, and uses the port it actually bound in every printed URL and in the panel's avatar link; the env file is not rewritten. Set +false+ to fail instead (for a port pinned in an OBS Browser Source); the error names the busy port and the variable to change. Loopback only; the per-launch tokens are unchanged.
 
 |+AIVTUBER_PANEL_PAGE_DIR+
 |Directory holding +panel.html+ and +assets/+. Defaults to +AIVTUBER_LOCAL_AVATAR_PAGE_DIR+ because the panel is the second page of the renderer build (+renderer/local-avatar/dist/panel.html+, shipped in the release archive).

@@ -566,6 +566,7 @@ fn the_key_entered_in_the_panel_reaches_the_file_and_no_other_output() {
             port: 0,
             page_dir: None,
             explicit: true,
+            port_fallback: false,
         },
         Arc::new(voice_ingress(&[
             Capability::PerformerStop,

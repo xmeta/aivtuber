@@ -629,3 +629,36 @@ fn tokens_are_per_launch_and_random() {
     assert_eq!(a.token().len(), 64);
     assert_ne!(a.token(), b.token());
 }
+
+#[test]
+fn a_busy_port_falls_back_to_a_free_loopback_port_and_the_url_follows() {
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy a port");
+    let busy = holder.local_addr().unwrap().port();
+    let cfg = || LocalAvatarConfig {
+        port: busy,
+        ..LocalAvatarConfig::default()
+    };
+    let server = LocalAvatarServer::start_with_fallback(cfg(), true).expect("falls back");
+    let bound = server.local_addr();
+    assert_ne!(bound.port(), busy);
+    assert!(bound.ip().is_loopback());
+    assert!(
+        server
+            .launch_url()
+            .starts_with(&format!("http://127.0.0.1:{}/?token=", bound.port()))
+    );
+    assert_eq!(
+        server.handle().origin(),
+        format!("http://127.0.0.1:{}", bound.port())
+    );
+
+    // Without the fallback (and through the plain `start`) the busy port fails.
+    for result in [
+        LocalAvatarServer::start_with_fallback(cfg(), false),
+        LocalAvatarServer::start(cfg()),
+    ] {
+        let message = result.expect_err("busy port fails").to_string();
+        assert!(message.contains("is in use"), "{message}");
+        assert!(message.contains(&busy.to_string()), "{message}");
+    }
+}

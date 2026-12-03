@@ -528,6 +528,7 @@ mod over_http {
                 port: 0,
                 page_dir: None,
                 explicit: true,
+                port_fallback: false,
             },
             Arc::new(ingress(&[Capability::AvatarConfigure])),
             &SECRET,
@@ -631,6 +632,7 @@ mod over_http {
                 port: 0,
                 page_dir: None,
                 explicit: true,
+                port_fallback: false,
             },
             Arc::new(ingress(&[
                 Capability::PerformerStop,
