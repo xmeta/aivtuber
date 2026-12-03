@@ -212,9 +212,11 @@ try {
   check("the operation panel page runs in a headless browser", () => {
     const page = join(root, "renderer", "local-avatar", "dist");
     const result = run(process.execPath, [join(scriptDir, "smoke-panel-page.mjs"), page], root, 90_000);
-    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+    const output = result.out.trim();
     assert(result.status === 0, `exit ${result.status}: ${output.split("\n").filter((line) => line.startsWith("FAIL")).join(" | ") || output.slice(-400)}`);
-    return output.split("\n").filter((line) => line.startsWith("ok")).length + " page checks";
+    const checks = output.split("\n").filter((line) => line.startsWith("ok")).length;
+    assert(checks > 0, "panel smoke reported no executed checks");
+    return checks + " page checks";
   });
 
   check("no Node script ships: the first-run command replaces them", () => {
