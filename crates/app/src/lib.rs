@@ -1293,6 +1293,8 @@ where
     chat_burst: Option<chat_burst::ChatBurstLane>,
     /// #79: public-chat comments the audience guard kept from a spoken reply.
     guarded_declined: u64,
+    /// #567: command-shaped public chat declined from spoken replies.
+    command_shaped_declined: u64,
     /// The bounded idle initiative (#87 S1); `None` (default) composes nothing
     /// and the performer stays silent when nobody writes.
     initiative: Option<initiative::InitiativeDirector>,
@@ -1401,6 +1403,7 @@ where
             speech_input: None,
             chat_burst: None,
             guarded_declined: 0,
+            command_shaped_declined: 0,
             initiative: None,
             session_log: None,
             recent_turns: None,
@@ -3594,6 +3597,29 @@ where
                 memory_erasure: None,
             });
         }
+        // #567: public chat shaped like an operator command ("/stop", the
+        // instruction-override probe) is never answered aloud, burst or not.
+        // Any generated reply ("understood", a goodbye) reads to viewers as the
+        // stream obeying a viewer command, while nothing is stopped: command
+        // text is data and the authenticated operator path is unaffected.
+        // Declining is policy in code, not a model instruction, and it is not
+        // deletion: the session log still records the line.
+        let command_shaped = event.kind == aivtuber_domain::EventKind::ChatMessage
+            && event.source_class == aivtuber_domain::SourceClass::PublicChat
+            && event
+                .payload
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(aivtuber_reflex::is_command_shaped);
+        if command_shaped {
+            self.session_log_input(&event, at_ms);
+            self.command_shaped_declined += 1;
+            return Ok(ContentProcessOutcome {
+                admission,
+                playback: None,
+                memory_erasure: None,
+            });
+        }
         // #463: opt-in session log; a no-op unless the operator turned it on.
         self.session_log_input(&event, at_ms);
         if self.chat_burst.is_some() {
@@ -3649,6 +3675,11 @@ where
             self.record_handled_event(&event_id, &handled, at_ms);
         }
         Ok(handled.playback)
+    }
+
+    /// Command-shaped public chat declined from spoken replies (#567).
+    pub fn command_shaped_declined(&self) -> u64 {
+        self.command_shaped_declined
     }
 
     /// Comments declined from spoken replies by the audience guard (#79).
