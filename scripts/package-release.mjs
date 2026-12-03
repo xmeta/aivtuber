@@ -192,7 +192,7 @@ function main() {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, entry.name);
         if (entry.isDirectory()) scan(p);
-        else if (/\.(vrm|gguf|onnx|bin)$/i.test(entry.name)) stray.push(p);
+        else if (/\.(vrm|mavatar|gguf|onnx|bin)$/i.test(entry.name)) stray.push(p);
       }
     };
     scan(pageDir);
