@@ -10,10 +10,12 @@ const PINS = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.u
 export const MODEL = { ...PINS.avatar, bytes: PINS.avatar.size };
 // Miko © Yuki Shindo (AITuber OnAir). Test download only, under the sample's own terms.
 export const MESH_MODEL = { ...PINS.avatar_mesh_smoke, bytes: PINS.avatar_mesh_smoke.size };
+export const INOCHI_MODEL = { ...PINS.avatar_inochi_smoke, bytes: PINS.avatar_inochi_smoke.size };
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MODEL_PATH = resolve(here, ".cache", "VRM1_Constraint_Twist_Sample.vrm");
 export const DEFAULT_MESH_MODEL_PATH = resolve(here, ".cache", MESH_MODEL.file);
+export const DEFAULT_INOCHI_MODEL_PATH = resolve(here, ".cache", INOCHI_MODEL.file);
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

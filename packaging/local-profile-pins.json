@@ -114,6 +114,17 @@
     "sha256": "b27f1fd31012eff266cc2766415796d3d7641ec9ac42845e8e14f0bd505358bb",
     "size": 3557607
   },
+  "avatar_inochi_smoke": {
+    "file": "Aka.inx",
+    "repo": "shinshin86/aituber-onair",
+    "commit": "7bd62b50f6e824b96fe49d93aafc1970f4608982",
+    "path": "packages/core/examples/react-inochi2d-app/public/inochi2d/models/Aka.inx",
+    "url": "https://raw.githubusercontent.com/shinshin86/aituber-onair/7bd62b50f6e824b96fe49d93aafc1970f4608982/packages/core/examples/react-inochi2d-app/public/inochi2d/models/Aka.inx",
+    "sha256": "5ffc82caa6761a4dd3f27ae474b0e4eb4b3d63c2d4446d89cc5e513c5e18b0b6",
+    "size": 17889230,
+    "licence": "CC-BY-4.0",
+    "attribution": "Aka by seagetch (Inochi2D/example-models), adapted by AITuber OnAir; test download only."
+  },
   "sherpa_lib": {
     "version": "2.0.1",
     "licence": "Apache-2.0",

@@ -157,6 +157,7 @@ pub(crate) struct Inner {
     pub health: LocalAvatarHealth,
     pub session_active: bool,
     pub sessions_seen: u64,
+    pub selection_revision: u64,
     /// SHA-256 of the model bytes the connected page reported in its `hello`
     /// (#362); `None` while no page is connected.
     pub renderer_model: Option<String>,
@@ -167,6 +168,8 @@ pub(crate) struct Inner {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ActiveModel {
     pub path: Option<PathBuf>,
+    /// Operator-installed 2D file in the page directory, not an arbitrary path.
+    pub local_name: Option<String>,
     /// The model's SHA-256 (lowercase hex), or empty when nobody has set one.
     /// The page compares it with the one it loaded to know when to reload.
     pub id: String,
@@ -212,6 +215,7 @@ impl Shared {
                 health: LocalAvatarHealth::new(),
                 session_active: false,
                 sessions_seen: 0,
+                selection_revision: 0,
                 renderer_model: None,
             }),
             model: Mutex::new(ActiveModel::default()),
@@ -288,11 +292,46 @@ impl LocalAvatarHandle {
     /// model's SHA-256 in lowercase hex. The path is chosen by the composition
     /// root from its own model store, never from a request.
     pub fn set_active_model(&self, path: Option<PathBuf>, id: &str) {
-        let mut model = self.shared.model.lock().unwrap_or_else(|e| e.into_inner());
-        *model = ActiveModel {
+        self.replace_active_model(ActiveModel {
             path,
+            local_name: None,
             id: id.to_owned(),
-        };
+        });
+    }
+
+    /// Trusted composition/controller callers select an already validated local
+    /// file. The renderer discovers its format through the authenticated poll.
+    pub fn set_active_local_model(&self, name: &str, id: &str) {
+        self.replace_active_model(ActiveModel {
+            path: None,
+            local_name: Some(name.to_owned()),
+            id: id.to_owned(),
+        });
+    }
+
+    fn replace_active_model(&self, next: ActiveModel) {
+        let mut model = self.shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        if *model != next {
+            let mut inner = self.shared.lock();
+            *model = next;
+            inner.selection_revision += 1;
+            inner.purge(DropReason::StaleEpoch);
+            inner.health.state = LocalAvatarState::Disconnected;
+            inner.renderer_model = None;
+        }
+    }
+
+    pub fn active_local_name(&self) -> Option<String> {
+        self.shared
+            .model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .local_name
+            .clone()
+    }
+
+    pub fn page_dir(&self) -> Option<&std::path::Path> {
+        self.shared.config.page_dir.as_deref()
     }
 
     /// The SHA-256 of the model the connected page says it loaded, or `None`

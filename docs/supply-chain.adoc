@@ -131,6 +131,16 @@ Active advisory exceptions: none.
 * *Sample VRM model.* `smoke/fetch-model.mjs` downloads `VRM1_Constraint_Twist_Sample.vrm` from `pixiv/three-vrm` pinned to commit `3caf7a21ee68f0d5dfa363ab3d577450bbf60136` and refuses any file whose SHA-256 is not `12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2`. It is never committed; its license is the VRM metadata embedded in the file (see "Model and rights" in `docs/vts-obs-adapters.adoc` section 6).
 * *Sample 2D model.* The same smoke downloads the pinned Miko archive from AITuber OnAir and verifies its SHA-256. Miko © Yuki Shindo (AITuber OnAir). The archive is cached for testing under https://github.com/shinshin86/aituber-onair/blob/7bd62b50f6e824b96fe49d93aafc1970f4608982/demo/mesh-avatar-chat/MIKO_ASSET_TERMS.md[its own asset terms].
 
+=== Inochi2D WebAssembly runtime (#560)
+
+Reuse mode: *wrap*. `renderer/inochi-runtime` is an isolated Cargo workspace; it does not add Inox2D to the production host's dependency graph. Inox2D and its OpenGL renderer are BSD-2-Clause, version 0.3.0, fixed to git revision `d4dd9dd7f16b775042cbda44370570abf9a8cf81` at https://github.com/Inochi2D/inox2d. The checked-in separate `Cargo.lock` and `deny.toml` pin and audit the WASM graph (including git source/revision). Its renderer targets WebGL2 rather than introducing a native SDK or an unverified downloadable WASM binary.
+
+Upstream `json` 0.12.4 is affected by the unmaintained-library advisory https://rustsec.org/advisories/RUSTSEC-2022-0081.html[RUSTSEC-2022-0081]. A local, narrowly scoped `json-compat` crate implements the subset of the API used by the pinned Inox2D with `serde_json`, forbids unsafe code, and replaces the registry crate through `[patch.crates-io]`. No advisory exception is granted. Revisit the shim when upgrading Inox2D or when upstream migrates to a maintained JSON parser.
+
+`wasm-bindgen-cli` and the corresponding library are pinned to 0.2.114. The renderer job builds with `--locked`, runs the independent cargo-deny gate and produces WASM and JavaScript glue using `build.mjs`; cargo-about 0.9.3 generates `THIRD-PARTY-LICENSES.html`. The release workflow repeats the source build and includes those three files; packaging refuses model files. This is a reproducible source/build recipe, not a claim that separate platforms produce bit-identical bytes. The runtime fetches assets only from the same loopback origin.
+
+The real-model smoke uses Aka (seagetch, CC BY 4.0, AITuber OnAir adaptation); provenance, size and SHA-256 are pinned in `packaging/local-profile-pins.json`. No model artwork is committed or redistributed in release archives. See the Inochi2D section of `docs/vts-obs-adapters.adoc` for attribution and supported format limitations.
+
 == 9. sherpa-onnx (feature `sherpa-stt`, issue #92 S3b)
 
 The optional local Japanese speech-to-text worker wraps the official `sherpa-onnx` crate 2.0.1 (k2-fsa, Apache-2.0; `sherpa-onnx-sys` 2.0.1, Apache-2.0) behind the off-by-default `sherpa-stt` cargo feature of `aivtuber-adapters`. Reuse mode: *wrap* (decision Q4 of the S3a decisions on #92; the fallback, an owned `libloading` FFI, was not needed because the scoped exceptions below are accepted by `cargo deny`). Without the feature nothing here is compiled, downloaded or linked.

@@ -36,6 +36,22 @@ export function activeIdUrl(token: string): string {
   return `${ACTIVE_ID_PATH}?token=${encodeURIComponent(token)}`;
 }
 
+export interface ActiveSelection { id: string; model: string | null; revision?: number }
+
+/** Only a bounded, same-origin filename can select a different engine. */
+export function parseActiveSelection(body: unknown): ActiveSelection | null {
+  if (typeof body !== "object" || body === null) return null;
+  const {id, model, revision} = body as {id?: unknown; model?: unknown; revision?: unknown};
+  // Empty id means a host without an initialized model store.
+  if (typeof id !== "string" || (id !== "" && !MODEL_ID.test(id))) return null;
+  if (revision !== undefined && (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0)) return null;
+  const base = { id, ...(typeof revision === "number" ? { revision } : {}) };
+  if (model === undefined || model === null) return {...base, model:null};
+  if (typeof model !== "string" || model.length > 128 ||
+      /[^A-Za-z0-9._-]/.test(model) || !/^[A-Za-z0-9._-]+\.(inp|inx|mavatar)$/.test(model)) return null;
+  return {...base, model};
+}
+
 /**
  * The id from a model response header: 64 lowercase hex characters, or `null`
  * (an older host, no id set yet, or anything else). With `null` the page does

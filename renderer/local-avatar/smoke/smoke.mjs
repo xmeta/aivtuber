@@ -18,7 +18,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
-import { DEFAULT_MESH_MODEL_PATH, MESH_MODEL, MODEL, ensureModel } from "./fetch-model.mjs";
+import { DEFAULT_INOCHI_MODEL_PATH, DEFAULT_MESH_MODEL_PATH, INOCHI_MODEL, MESH_MODEL, MODEL, ensureModel } from "./fetch-model.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -123,6 +123,10 @@ const pageDir = mkdtempSync(join(tmpdir(), "local-avatar-smoke-"));
 cpSync(dist, pageDir, { recursive: true });
 copyFileSync(await ensureModel(), join(pageDir, "model.vrm"));
 copyFileSync(await ensureModel(DEFAULT_MESH_MODEL_PATH, MESH_MODEL), join(pageDir, "model.mavatar"));
+copyFileSync(await ensureModel(DEFAULT_INOCHI_MODEL_PATH, INOCHI_MODEL), join(pageDir, "aka.inx"));
+copyFileSync(join(here, "aka-profile.json"), join(pageDir, "aka.inx.json"));
+writeFileSync(join(pageDir, "broken.inp"), "not a puppet");
+writeFileSync(join(pageDir, "malformed.inp"), Buffer.from("TRNSRTS\0"));
 
 const host = spawn(bin, ["--page-dir", pageDir], { stdio: ["pipe", "pipe", "inherit"] });
 const replies = [];
@@ -162,7 +166,7 @@ try {
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
     const text = m.text();
-    if (m.type() === "error" || /Content Security Policy|Refused to/i.test(text)) problems.push(`console ${m.type()}: ${text}`);
+    if (m.type() === "error" || /Content Security Policy|Refused to/i.test(text)) problems.push(`console ${m.type()}: ${text.replace(/token=[0-9a-f]{64}/g, "token=[REDACTED]")}`);
   });
 
   launchUrl.searchParams.set("debug", "1");
@@ -340,7 +344,116 @@ try {
   await run("2D gaze", cmd("gaze", { target: "away" }), (s) => s.parameters.gazeX > 0.9);
   await run("2D reset", cmd("reset"), (s) => s.parameters.mouthOpen === 0 && s.parameters.browY === 0 && Math.abs(s.parameters.gazeX) < 0.1);
 
+  // 6. Real Inochi2D puppet through the same host; idle is disabled for
+  // exact reset/motion checks. The next session must not replay commands.
+  launchUrl.searchParams.set("model", "aka.inx");
+  launchUrl.searchParams.set("idle", "0");
+  await page.goto(launchUrl.toString());
+  await until(async () => {
+    const s = await snap();
+    return s?.profile === "inochi2d@1" && s.ready;
+  }, "Inochi2D avatar ready");
+  check("Inochi2D model hash", (await snap()).modelHash === INOCHI_MODEL.sha256);
+  const inochiPng = await page.screenshot({ omitBackground: true });
+  writeFileSync(join(outDir, "inochi.png"), inochiPng);
+  const inochiImage = analyze(inochiPng);
+  check("Inochi2D transparent canvas", inochiImage.corners.every(v => v === 0) && inochiImage.middleOpaque > 2000,
+    JSON.stringify(inochiImage));
+  await run("Inochi2D expression", cmd("expression", {preset:"surprise",intensity:1}), s => s.parameters["Brow:: Left:: Lift"][0] > 0.8);
+  await run("Inochi2D vowel", cmd("viseme", {viseme:"oh",weight:0.8}), s =>
+    near(s.parameters["Mouth:: Shape"][1],0.4) && near(s.parameters["Mouth:: Width"][0],0.48));
+  writeFileSync(join(outDir, "inochi-speaking.png"), await page.screenshot({omitBackground:true}));
+  await run("Inochi2D gaze", cmd("gaze", {target:"away"}), s => s.parameters["Eye:: Left:: Move"][0] > 0.9);
+  await run("Inochi2D gesture", cmd("gesture", {preset:"nod",amplitude:1}), s => Math.abs(s.parameters["Head:: Yaw-Pitch"][1] - 10/90) > 0.05);
+  await run("Inochi2D reset", cmd("reset"), s =>
+    s.parameters["Mouth:: Shape"][1] === 1 && s.parameters["Brow:: Left:: Lift"][0] === 0 &&
+    s.parameters["Eye:: Left:: Move"][0] === 0 && s.parameters["Head:: Yaw-Pitch"][1] === 0);
+  const inochiEpoch = (await snap()).epoch;
+  await page.reload();
+  await until(async () => {
+    const s = await snap();
+    return s?.ready && s.epoch !== inochiEpoch && s.parameters["Mouth:: Shape"][1] === 1;
+  }, "Inochi2D reload starts neutral");
+  await until(ackedAll, "Inochi2D reload reset acknowledged");
+  launchUrl.searchParams.delete("idle");
+  await page.goto(launchUrl.toString());
+  await until(async () => {
+    const s = await snap();
+    return s?.ready && s.parameters["Breath"][0] > 0.1;
+  }, "Inochi2D idle breathing");
+  check("Inochi2D idle breathing", true);
+
   check("no page errors or CSP violations", problems.length === 0, [...new Set(problems)].slice(0, 5).join(" | "));
+  // An unsupported model must not become ready or prevent a later VRM load.
+  launchUrl.searchParams.set("model", "broken.inp");
+  await page.goto(launchUrl.toString());
+  await page.locator("#inochi-problem").waitFor();
+  check("unsupported Inochi2D model refuses readiness", !(await snap())?.ready);
+  launchUrl.searchParams.delete("model");
+  await page.goto(launchUrl.toString());
+  await until(async () => (await snap())?.ready, "VRM ready after failed Inochi2D load");
+  await until(ackedAll, "VRM recovery reset acknowledged");
+
+  // Managed mode: the real controller changes the selection, not the URL.
+  // The browser must dispose/reload and reconnect on its own.
+  const managedUrl = page.url();
+  const select = async (name) => {
+    const reply = await hostSend(`select ${name}`);
+    if (reply.event !== "selected") throw new Error(`selection refused: ${name}`);
+  };
+  const switchModel = async (name, hash, profile) => {
+    const previous = await snap().catch(() => undefined);
+    const sent = (await health()).sent;
+    await select(name);
+    const current = await until(async () => {
+      const s = await snap().catch(() => undefined);
+      return s?.ready && s.epoch !== previous?.epoch && s.modelHash === hash ? s : null;
+    }, `managed ${name} ready`, 60000);
+    check(`managed ${name}: format and stable URL`, page.url() === managedUrl && (profile ? current.profile === profile : !!current.visemes));
+    const h = await until(ackedAll, `managed ${name} reset ACK`);
+    check(`managed ${name}: fresh reset only`, h.sent === sent + 1 && h.state === "Ready");
+    const image = analyze(await page.screenshot({omitBackground:true}));
+    check(`managed ${name}: transparent visible model`, image.corners.every(v => v === 0) && image.middleOpaque > 2000);
+    check(`managed ${name}: one canvas`, await page.locator("canvas").count() === 1);
+  };
+  problems.length = 0; // exclude the intentional explicit broken-model error
+  await switchModel("model.mavatar", MESH_MODEL.sha256, "mesh-avatar@1");
+  await switchModel("aka.inx", INOCHI_MODEL.sha256, "inochi2d@1");
+  await run("managed Inochi2D vowel", cmd("viseme", {viseme:"oh",weight:0.8}), s =>
+    near(s.parameters["Mouth:: Shape"][1],0.4));
+  await switchModel("sample", MODEL.sha256);
+  await switchModel("aka.inx", INOCHI_MODEL.sha256, "inochi2d@1");
+  await switchModel("model.mavatar", MESH_MODEL.sha256, "mesh-avatar@1");
+  check("managed switches have no unexpected page errors", problems.length === 0, [...new Set(problems)].slice(0,5).join(" | "));
+  await select("malformed.inp");
+  await page.locator("#inochi-problem").waitFor({timeout:60000});
+  await until(async () => (await health()).state === "Disconnected", "failed selection disconnected");
+  check("failed managed load has no canvas or ready session", await page.locator("canvas").count() === 0 && !(await snap())?.ready);
+  await switchModel("sample", MODEL.sha256);
+  // A failed WASM initialization must not open a renderer session.
+  await page.route("**/inochi-runtime/*.wasm", route => route.abort());
+  await select("aka.inx");
+  await page.locator("#inochi-problem").waitFor({timeout:60000});
+  await until(async () => (await health()).state === "Disconnected", "WASM failure disconnected");
+  check("WASM initialization failure leaves no ready renderer", !(await snap())?.ready && await page.locator("canvas").count() === 0);
+  await page.unroute("**/inochi-runtime/*.wasm");
+  await switchModel("model.mavatar", MESH_MODEL.sha256, "mesh-avatar@1");
+  await switchModel("aka.inx", INOCHI_MODEL.sha256, "inochi2d@1");
+  // Trigger an actual WebGL context loss, not a synthetic event.
+  const lost = await page.evaluate(() => {
+    const extension = document.querySelector("canvas")?.getContext("webgl2")?.getExtension("WEBGL_lose_context");
+    if (!extension) return false;
+    extension.loseContext();
+    return true;
+  });
+  check("WebGL context loss triggered", lost);
+  await page.locator("#inochi-problem").waitFor({timeout:60000});
+  await until(async () => (await health()).state === "Disconnected", "context loss disconnected");
+  check("context loss stops rendering and removes canvas", await page.locator("canvas").count() === 0 && !(await snap())?.ready);
+  await switchModel("model.mavatar", MESH_MODEL.sha256, "mesh-avatar@1");
+  await switchModel("sample", MODEL.sha256);
+  const managedHealth = await health();
+  check("managed switch protocol remains consistent", managedHealth.stray_acks === 0 && managedHealth.protocol_errors === 0 && Object.keys(managedHealth.rejected).length === 0);
   exitCode = failures.length === 0 ? 0 : 1;
 } catch (error) {
   check("smoke run completed", false, String(error?.stack ?? error));

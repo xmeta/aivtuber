@@ -597,6 +597,12 @@ fn print_avatar_status(avatar: &aivtuber_app::AvatarStatus) {
         rows.push(("sample", sample));
     }
     rows.extend(avatar.models.iter().map(|m| ("stored", m)));
+    for local in &avatar.local_models {
+        println!(
+            "avatar local id={} sha256={} size={} name={:?} (read-only; check artwork licence)",
+            local.choice, local.hash, local.size, local.name,
+        );
+    }
     if let Some(pending) = &avatar.pending {
         rows.push(("pending", pending));
     }

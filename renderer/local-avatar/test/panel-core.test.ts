@@ -836,6 +836,20 @@ describe("avatar state", () => {
 });
 
 describe("avatar view", () => {
+  test("local choices use opaque ids, actual hashes and cannot be deleted", () => {
+    const local = { choice: H2, name: "aka.inx", hash: H3, size: 1024 };
+    const fields = { active: H2, active_id: H3, renderer_model: H3, local_models: [local] };
+    const view = avatarView(avatarState(fields))!;
+    expect(view.summary).toBe("使用中: aka.inx");
+    expect(view.choices.find(c => c.id === H2)).toMatchObject({ active: true, deletable: false });
+    expect(view.mismatch).toBe(false);
+    expect(avatarView(avatarState({...fields, renderer_model: H1}))!.mismatch).toBe(true);
+    for (const row of [{...local, name:"../aka.inx"}, {...local, name:"aka.vrm"}, {...local, size:MAX_VRM_BYTES+1}, {...local, hash:"bad"}]) {
+      expect(parseAvatarState(avatar({local_models:[row]}))).toBeNull();
+    }
+    expect(parseAvatarState(avatar({local_models:[local, local]}))).toBeNull();
+    expect(parseAvatarState(avatar({local_models:Array(9).fill(local)}))).toBeNull();
+  });
   test("the sample is active at first, with its licence and nothing to delete", () => {
     const view = avatarView(avatarState())!;
     expect(view.summary).toBe("使用中: サンプル — Sample");

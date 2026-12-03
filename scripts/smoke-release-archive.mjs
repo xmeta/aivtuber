@@ -182,6 +182,9 @@ try {
     assert(existsSync(join(page, "index.html")), "renderer/local-avatar/dist/index.html missing");
     const assets = existsSync(join(page, "assets")) ? readdirSync(join(page, "assets")) : [];
     assert(assets.some((f) => f.endsWith(".js")), "renderer/local-avatar/dist/assets has no script bundle");
+    for (const file of ["inochi_runtime.js", "inochi_runtime_bg.wasm", "THIRD-PARTY-LICENSES.html"]) {
+      assert(existsSync(join(page, "inochi-runtime", file)), `Inochi2D runtime missing ${file}`);
+    }
   });
 
   check("operation panel page is present and loads only its own files", () => {
@@ -209,9 +212,11 @@ try {
   check("the operation panel page runs in a headless browser", () => {
     const page = join(root, "renderer", "local-avatar", "dist");
     const result = run(process.execPath, [join(scriptDir, "smoke-panel-page.mjs"), page], root, 90_000);
-    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+    const output = result.out.trim();
     assert(result.status === 0, `exit ${result.status}: ${output.split("\n").filter((line) => line.startsWith("FAIL")).join(" | ") || output.slice(-400)}`);
-    return output.split("\n").filter((line) => line.startsWith("ok")).length + " page checks";
+    const checks = output.split("\n").filter((line) => line.startsWith("ok")).length;
+    assert(checks > 0, "panel smoke reported no executed checks");
+    return checks + " page checks";
   });
 
   check("no Node script ships: the first-run command replaces them", () => {

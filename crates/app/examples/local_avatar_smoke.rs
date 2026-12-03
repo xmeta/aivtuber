@@ -15,7 +15,7 @@
 //! the smoke job (`cargo build --example local_avatar_smoke`).
 
 use aivtuber_adapters::{LocalAvatarConfig, LocalAvatarServer};
-use aivtuber_app::{AvatarOutput, LocalAvatarOutput};
+use aivtuber_app::{AvatarController, AvatarEnvironment, AvatarOutput, LocalAvatarOutput};
 use aivtuber_domain::{
     AuthenticatedControl, AuthorizationMethod, Capability, ControlSecret, LocalControlIngress,
     OperatorCommandInput,
@@ -82,8 +82,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Software-GL frames can take >100 ms; the smoke sends commands only
         // after `ready` and waits for acks, so the dispatch window is generous.
         max_command_age: std::time::Duration::from_secs(5),
-        ..LocalAvatarConfig::default().with_page_dir(page_dir)
+        ..LocalAvatarConfig::default().with_page_dir(&page_dir)
     })?;
+    let mut controller = AvatarController::new(
+        AvatarEnvironment {
+            settings: page_dir.join("smoke-settings.json"),
+            dir: page_dir.join("smoke-store"),
+            sample: Some(page_dir.join("model.vrm")),
+        },
+        server.handle(),
+    )?;
     let mut output = LocalAvatarOutput::new(server, authority()?);
     let stdout = std::io::stdout();
     let reply = |value: serde_json::Value| {
@@ -98,6 +106,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             "" => {}
             "quit" => break,
             "health" => reply(json!({"event": "health", "health": health_json(&output)})),
+            text if text.starts_with("select ") => {
+                let name = &text["select ".len()..];
+                let choice = if name == "sample" {
+                    Some("sample".to_owned())
+                } else {
+                    controller
+                        .status()
+                        .local_models
+                        .into_iter()
+                        .find(|m| m.name == name)
+                        .map(|m| m.choice)
+                };
+                match choice.and_then(|id| controller.select(&id).ok()) {
+                    Some(_) => reply(json!({"event": "selected"})),
+                    None => reply(json!({"event": "error", "error": "selection refused"})),
+                }
+            }
             text => {
                 let result = serde_json::from_str::<AvatarPlaybackCommand>(text)
                     .map_err(|e| e.to_string())

@@ -7,7 +7,9 @@
 
 use super::local_thinking_fallback_tests::{LocalRig, local_rig_with_engines};
 use super::*;
-use crate::avatar_control::{AvatarController, AvatarEnvironment, MAX_STORED_MODELS};
+use crate::avatar_control::{
+    AvatarController, AvatarEnvironment, MAX_LOCAL_MODELS, MAX_STORED_MODELS,
+};
 use aivtuber_adapters::{LocalAvatarConfig, LocalAvatarServer};
 
 const SECRET: [u8; 32] = [0x7C; 32];
@@ -78,10 +80,17 @@ struct Setup {
 
 impl Setup {
     fn new(capabilities: &[Capability]) -> Self {
+        Self::with_local(capabilities, &[])
+    }
+
+    fn with_local(capabilities: &[Capability], files: &[(&str, &[u8])]) -> Self {
         let root = scratch("rig");
         let page = root.join("page");
         std::fs::create_dir_all(&page).expect("page dir");
         std::fs::write(page.join("model.vrm"), model("Sample")).expect("sample");
+        for (name, bytes) in files {
+            std::fs::write(page.join(name), bytes).expect("local fixture");
+        }
         let server = LocalAvatarServer::start(LocalAvatarConfig {
             port: 0,
             page_dir: Some(page.clone()),
@@ -345,7 +354,14 @@ fn a_model_that_is_not_a_vrm_cannot_become_a_candidate() {
 
 #[test]
 fn the_status_reaches_the_operator_snapshot_and_stays_inside_the_panel_bound() {
-    let mut s = Setup::full();
+    let names: Vec<_> = (0..MAX_LOCAL_MODELS + 2)
+        .map(|i| format!("local{i}.inx"))
+        .collect();
+    let files: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), b"TRNSRTS\0fixture".as_slice()))
+        .collect();
+    let mut s = Setup::with_local(&[Capability::AvatarConfigure], &files);
     for i in 0..(MAX_STORED_MODELS + 1) {
         let (hash, response) = s.upload(&model(&format!("Model {i}")));
         assert!(response.ok, "{response:?}");
@@ -356,6 +372,7 @@ fn the_status_reaches_the_operator_snapshot_and_stays_inside_the_panel_bound() {
     let snapshot = OperatorStatusSnapshot::from_app(&s.rig.app, 0);
     let avatar = snapshot.avatar_model.as_ref().expect("avatar status");
     assert_eq!(avatar.models.len(), MAX_STORED_MODELS);
+    assert_eq!(avatar.local_models.len(), MAX_LOCAL_MODELS);
     assert!(avatar.pending.is_some());
     // The wire form round-trips (aivtuberctl reads it back).
     let json = serde_json::to_string(&snapshot).unwrap();
@@ -492,6 +509,118 @@ mod over_http {
             head,
             body: bytes[split..].to_vec(),
         }
+    }
+
+    #[test]
+    fn authenticated_panel_selects_local_formats_and_returns_to_vrm() {
+        // Header fixtures exercise discovery and authorization, not decoding.
+        let mut s = Setup::with_local(
+            &[Capability::AvatarConfigure],
+            &[
+                ("aka.inx", b"TRNSRTS\0fixture"),
+                ("copy.inp", b"TRNSRTS\0fixture"),
+                ("mesh.mavatar", b"PK\x03\x04fixture"),
+                ("invalid.inp", b"bad magic"),
+            ],
+        );
+        let mut panel = PanelService::start(
+            &PanelSettings {
+                port: 0,
+                page_dir: None,
+                explicit: true,
+            },
+            Arc::new(ingress(&[Capability::AvatarConfigure])),
+            &SECRET,
+            None,
+            None,
+            s.rig.app.avatar_staging_dir(),
+        )
+        .expect("panel");
+        let url = panel.launch_url();
+        let (origin, token) = url.split_once("/#token=").unwrap();
+        let port: u16 = origin.rsplit(':').next().unwrap().parse().unwrap();
+        let avatar_token = s.server.token().to_owned();
+        let status = s.rig.app.avatar_status().unwrap();
+        let sample = status.active_id.unwrap();
+        let choices = status.local_models;
+        assert_eq!(choices.len(), 3);
+        let aka = choices.iter().find(|m| m.name == "aka.inx").unwrap();
+        let copy = choices.iter().find(|m| m.name == "copy.inp").unwrap();
+        let mesh = choices.iter().find(|m| m.name == "mesh.mavatar").unwrap();
+        assert_eq!(aka.hash, copy.hash);
+        assert_ne!(aka.choice, copy.choice);
+        assert_ne!(aka.choice, aka.hash);
+        let request = |token: &str, id: &str| {
+            panel_request(
+                port,
+                token,
+                "POST",
+                "/api/avatar/select",
+                "application/json",
+                serde_json::json!({"id":id}).to_string().as_bytes(),
+            )
+        };
+        let denied = exchange(
+            &mut panel,
+            &mut s.rig.app,
+            port,
+            request("wrong", &aka.choice),
+        );
+        assert!(matches!(denied.status, 401 | 403));
+        assert_eq!(s.rig.app.avatar_status().unwrap().active, "sample");
+        let mut revision = 0;
+        for (id, hash, name) in [
+            (aka.choice.as_str(), aka.hash.as_str(), Some("aka.inx")),
+            (copy.choice.as_str(), copy.hash.as_str(), Some("copy.inp")),
+            (
+                mesh.choice.as_str(),
+                mesh.hash.as_str(),
+                Some("mesh.mavatar"),
+            ),
+            ("sample", sample.as_str(), None),
+            (aka.choice.as_str(), aka.hash.as_str(), Some("aka.inx")),
+        ] {
+            let reply = exchange(&mut panel, &mut s.rig.app, port, request(token, id));
+            assert_eq!(
+                reply.status,
+                200,
+                "{}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            let active = avatar_get(&s.server, &format!("/avatar/active?token={avatar_token}"));
+            let body: serde_json::Value = serde_json::from_slice(&active.body).unwrap();
+            assert_eq!(body["id"], hash);
+            assert_eq!(body["model"].as_str(), name);
+            let next = body["revision"].as_u64().unwrap();
+            assert!(next > revision);
+            revision = next;
+        }
+        let path = s.root.join("page/mesh.mavatar");
+        std::fs::write(&path, b"PK\x03\x04modified").unwrap();
+        let _ = exchange(
+            &mut panel,
+            &mut s.rig.app,
+            port,
+            request(token, &mesh.choice),
+        );
+        assert_eq!(s.rig.app.avatar_status().unwrap().active, aka.choice);
+        let _ = s.act("avatar.delete", Some(&aka.choice));
+        assert!(s.root.join("page/aka.inx").exists());
+        assert_eq!(avatar_get(&s.server, "/aka.inx").status, 403);
+        // Fresh host has no explicit startup override: restore saved choice.
+        let server = LocalAvatarServer::start(LocalAvatarConfig {
+            port: 0,
+            page_dir: Some(s.root.join("page")),
+            ..LocalAvatarConfig::default()
+        })
+        .unwrap();
+        let restored = AvatarController::new(s.env.clone(), server.handle()).unwrap();
+        assert_eq!(restored.status().active, aka.choice);
+        server
+            .handle()
+            .set_active_local_model("copy.inp", &copy.hash);
+        let override_controller = AvatarController::new(s.env.clone(), server.handle()).unwrap();
+        assert_eq!(override_controller.status().active, copy.choice);
     }
 
     #[test]
