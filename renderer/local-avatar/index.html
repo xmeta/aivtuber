@@ -9,9 +9,27 @@
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; }
   canvas { display: block; background: transparent; }
   #mesh-avatar { width: 100%; height: 100%; }
+  .framing-canvas { cursor: grab; touch-action: none; }
+  .framing-canvas.dragging { cursor: grabbing; }
+  .framing-canvas:focus-visible { outline: 3px solid #337bd4; outline-offset: -3px; }
+  #framing-tools {
+    position: fixed; z-index: 1; inset: auto .75rem .75rem; width: fit-content; max-width: calc(100% - 1.5rem);
+    box-sizing: border-box; padding: .75rem; border-radius: .5rem; background: #202735; color: #fff;
+    font: .9rem/1.5 system-ui, sans-serif;
+  }
+  #framing-tools p { margin: 0 0 .5rem; }
+  #framing-tools button { font: inherit; margin: 0 .25rem .25rem 0; }
+  #framing-url { box-sizing: border-box; width: 100%; }
 </style>
 </head>
 <body>
+<section id="framing-tools" aria-label="OBS 用の構図調整" lang="ja" hidden>
+  <p id="framing-help">ドラッグ・矢印キーで移動、ホイール・＋／－で拡大縮小。</p>
+  <button id="framing-reset" type="button">初期の構図に戻す</button>
+  <button id="framing-copy" type="button">OBS 用の URL をコピー</button>
+  <span id="framing-status" role="status"></span>
+  <input id="framing-url" type="text" aria-label="OBS 用のアバター URL" autocomplete="off" spellcheck="false" readonly hidden>
+</section>
 <script type="module" src="/src/entry.ts"></script>
 </body>
 </html>

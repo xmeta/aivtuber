@@ -9,6 +9,8 @@
 //          operation panel can change; the page then reloads itself)
 //   debug  "1" exposes a read-only state snapshot at window.__avatarDebug
 //          (used by the headless smoke test; carries no secret)
+//   framing  "1" opens the framing preview without a control socket
+//   frameX, frameY, zoom  optional presentation-only framing overrides
 //   idle   "0" switches the renderer-local idle motion off (breathing, sway,
 //          blink, saccades). This is the operator's explicit switch only: the
 //          avatar's motion is broadcast content, so the OS reduced-motion
@@ -19,6 +21,8 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { AvatarState, MAX_STEP_S } from "./avatar-state";
+import { applyFraming, framedObsUrl, FRAMING_PREVIEW, framingPreviewUrl, readFraming } from "./framing";
+import { enableFramingControls } from "./framing-controls";
 import { blinkScaleForHost, idlePose, IDLE_BONES } from "./idle";
 import { showAvatarProblem } from "./page-problem";
 import { EXPRESSIONS, GAZE_ANGLES, PROFILE_ID, VISEME_EXPRESSIONS } from "./profile";
@@ -42,6 +46,8 @@ const params = new URLSearchParams(location.search);
 const token = params.get("token") ?? "";
 const debug = params.get("debug") === "1";
 const idleEnabled = params.get("idle") !== "0";
+const framingPreview = params.get(FRAMING_PREVIEW) === "1";
+let framing = readFraming(params);
 
 /// Same-origin, host-allowlisted path characters only (mirrors the Rust
 /// static server), so a crafted `model` value cannot reach another origin.
@@ -77,13 +83,12 @@ function fitViewport(): void {
   const width = Math.max(1, window.innerWidth);
   const height = Math.max(1, window.innerHeight);
   renderer.setSize(width, height);
-  camera.aspect = width / height;
   // Keep at least ~0.7 m of horizontal coverage in portrait sources.
   const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
-  const distance = Math.max(2.2, 0.7 / camera.aspect / (2 * Math.tan(halfFov)));
+  const distance = Math.max(2.2, (0.7 * height) / (width * 2 * Math.tan(halfFov)));
   camera.position.set(0, FOCUS_Y_M + 0.05, distance);
   camera.lookAt(0, FOCUS_Y_M, 0);
-  camera.updateProjectionMatrix();
+  applyFraming(camera, width, height, framing);
 }
 fitViewport();
 window.addEventListener("resize", fitViewport);
@@ -201,7 +206,12 @@ function watchActiveModel(baseline: string | null): void {
     fetch(activeIdUrl(token), { credentials: "omit", cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((body: unknown) => {
-        if (shouldReload(baseline, body)) location.reload();
+        if (!shouldReload(baseline, body)) return;
+        if (framingPreview) {
+          // Keep unsaved pan/zoom when the operation panel changes the model.
+          history.replaceState(null, "", framingPreviewUrl(framedObsUrl(location.href, framing)));
+        }
+        location.reload();
       })
       .catch(() => {
         // the host is restarting or busy; the next poll tries again
@@ -242,10 +252,19 @@ async function boot(): Promise<void> {
   vrm = loaded;
   console.info("[local-avatar] model loaded", { sha256: modelHash, meta: summarizeMeta(loaded) });
 
-  connection = connectRenderer(token, state, modelHash, PROFILE_ID);
   if (debug) installDebugHook(loaded, modelHash);
   requestAnimationFrame(tick);
   watchActiveModel(fetched.activeId);
+  if (framingPreview) {
+    const canvas = renderer.domElement;
+    enableFramingControls(canvas, framing, (next) => {
+      framing = next;
+      applyFraming(camera, canvas.clientWidth, canvas.clientHeight, framing);
+    });
+    return;
+  }
+
+  connection = connectRenderer(token, state, modelHash, PROFILE_ID);
 }
 
 function installDebugHook(model: VRM, modelHash: string): void {
