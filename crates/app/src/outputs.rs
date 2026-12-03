@@ -2,7 +2,7 @@ use crate::{AudioOutput, AvatarOutput, StreamOutput};
 use aivtuber_adapters::{
     AudioPlayRequest, AudioPlayer, AudioStopOutcome, DropReason, GazeTarget, LocalAvatarHandle,
     LocalAvatarHealth, LocalAvatarServer, LocalAvatarState, ObsWebSocketAdapter, PresetKind,
-    PresetMapping, VTubeStudioAdapter, WireCommand, map_preset,
+    PresetMapping, PuruPuruBridge, PuruPuruMotion, VTubeStudioAdapter, WireCommand, map_preset,
 };
 use aivtuber_domain::{
     AuthenticatedControl, AuthorizedStreamAction, AvatarAction, EngineError, EngineErrorKind,
@@ -332,6 +332,83 @@ impl AvatarOutput for LocalAvatarOutput {
         // Drop-and-count is already recorded by the adapter.
         let _ = self.handle.enqueue(wire);
         Ok(())
+    }
+}
+
+/// The PuruPuru OBS API accepts face direction and a scalar mouth level.
+pub struct PuruPuruAvatarOutput {
+    bridge: PuruPuruBridge,
+    authority: AuthenticatedControl,
+}
+
+impl PuruPuruAvatarOutput {
+    pub fn new(bridge: PuruPuruBridge, authority: AuthenticatedControl) -> Self {
+        Self { bridge, authority }
+    }
+}
+
+impl AvatarOutput for PuruPuruAvatarOutput {
+    fn name(&self) -> &'static str {
+        "PuruPuru PNGTuber"
+    }
+
+    fn connect(&mut self) -> Result<(), EngineError> {
+        if self.bridge.reachable() {
+            Ok(())
+        } else {
+            Err(EngineError::new(
+                EngineErrorKind::Unavailable,
+                "PuruPuru OBS API is unavailable",
+            ))
+        }
+    }
+
+    fn execute(&mut self, command: &AvatarPlaybackCommand) -> Result<(), EngineError> {
+        command.validate().map_err(|error| {
+            EngineError::new(EngineErrorKind::InvalidRequest, error.to_string())
+        })?;
+        let (kind, motion) = match command {
+            AvatarPlaybackCommand::Expression { .. } | AvatarPlaybackCommand::Gesture { .. } => {
+                return self.connect();
+            }
+            AvatarPlaybackCommand::Gaze { target, .. } => (
+                "gaze",
+                PuruPuruMotion::Gaze(GazeTarget::parse(target).ok_or_else(|| {
+                    EngineError::new(
+                        EngineErrorKind::InvalidRequest,
+                        "unknown PuruPuru gaze target",
+                    )
+                })?),
+            ),
+            AvatarPlaybackCommand::Viseme { viseme, weight, .. } => (
+                "viseme",
+                PuruPuruMotion::Mouth(if *viseme == Viseme::Neutral {
+                    0.0
+                } else {
+                    *weight
+                }),
+            ),
+            AvatarPlaybackCommand::Reset { .. } => ("reset", PuruPuruMotion::Reset),
+        };
+        authorize_avatar_action(
+            &self.authority,
+            AvatarAction {
+                action: format!("avatar.purupuru:{kind}"),
+                parameters: BTreeMap::new(),
+            },
+        )?;
+        if self.bridge.submit(motion) {
+            Ok(())
+        } else {
+            Err(EngineError::new(
+                EngineErrorKind::Unavailable,
+                "PuruPuru OBS API is unavailable",
+            ))
+        }
+    }
+
+    fn graded_expression(&self) -> bool {
+        false
     }
 }
 

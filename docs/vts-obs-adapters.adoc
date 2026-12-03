@@ -222,3 +222,24 @@ The renderer mints `epoch`; the host mints `seq` (per epoch, starting at 1). `ge
 * The outbound queue is bounded (`queue_full` drops); with more than 64 unanswered commands the state is `degraded` and sending pauses.
 * `LocalAvatarOutput::execute` never blocks and never returns an error for renderer weather; availability is reported through `connect()` into `AdapterHealth::avatar_error` and through `LocalAvatarHealth` counters (sent, acked, rejected by reason, dropped by reason, reconnects).
 * A socket drop moves health to `disconnected`; the renderer snaps to neutral on its side.
+
+
+[#purupuru-pngtuber]
+== 7. PuruPuru PNGTuber (optional 2D avatar)
+
+https://github.com/rotejin/PuruPuruPNGTuber[PuruPuru PNGTuber] opens your `.purupuru` package and renders its hair, blinking, mouth images, and idle motion. aivtuber sends mouth opening and face direction to PuruPuru's own OBS input, so neither a microphone nor a virtual audio cable is needed for the avatar to lip-sync.
+
+. Follow the upstream https://github.com/rotejin/PuruPuruPNGTuber/blob/a46d8f58f2ff2c286c3ceebe81b42f261d47b83a/docs/usage.md[local startup instructions]. This integration was checked against commit `a46d8f5`. Note the HTTP port printed by the server, usually `8223`.
+. In the PuruPuru editor, open your `.purupuru` file. In its OBS controls, copy the transparent OBS URL and click 「現在のキャラをOBSへ反映」. Then toggle 「OBS連携」 to *OFF* so the editor does not overwrite aivtuber's input. Repeat the publish-and-toggle steps after changing the character or restarting the PuruPuru server. Keep the server running.
+. In `local-profile.env`, replace the avatar output setting with the following and restart aivtuber. Set the port to the one PuruPuru printed.
++
+[source,sh]
+----
+AIVTUBER_AVATAR_OUTPUT=purupuru
+AIVTUBER_PURUPURU_PORT=8223
+----
+. In OBS, add a Browser Source with the transparent URL, for example `http://127.0.0.1:8223/?mode=obs&transparent=1`. The same URL appears in the aivtuber output and can be opened in a browser to check the avatar. Capture the aivtuber audio as usual through OBS. PuruPuru's page renders the image.
+
+PuruPuru's API uses one mouth-opening value for the three PNG mouth states. The aivtuber output maps viseme weight to that value and gaze to face direction. Stop and mute send a neutral frame. Expression and gesture presets have no counterpart in this API. The OBS page fades mouth input and resumes its own idle gaze when input stops. If the mouth opens too little or too much, adjust PuruPuru's mouth thresholds and re-publish the character.
+
+aivtuber contacts only `127.0.0.1` on the configured port. Its health indicator checks the PuruPuru server API, so open the Browser Source to check that the expected character is visible. The bridge sends no audio, credentials, or model data. It keeps the latest pending mouth and gaze samples and drops old or failed inputs. PuruPuru is installed separately. Check https://github.com/rotejin/PuruPuruPNGTuber/blob/a46d8f58f2ff2c286c3ceebe81b42f261d47b83a/ASSET_LICENSE.md[the upstream asset terms] and use a character you have the right to stream.
