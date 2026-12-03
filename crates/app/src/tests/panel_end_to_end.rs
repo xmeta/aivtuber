@@ -595,6 +595,6 @@ fn a_busy_panel_port_falls_back_and_opt_out_fails() {
         "http://127.0.0.1:{}/#token=",
         service.local_port()
     )));
-    let message = start(false).err().expect("opt-out fails");
+    let message = start(false).expect_err("opt-out fails");
     assert!(message.contains("is in use"), "{message}");
 }

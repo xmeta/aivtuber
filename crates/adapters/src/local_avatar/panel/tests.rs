@@ -2113,7 +2113,7 @@ fn a_busy_panel_port_falls_back_and_the_origin_follows() {
         LocalPanelServer::start_with_fallback(cfg(), false),
         LocalPanelServer::start(cfg()),
     ] {
-        let message = result.err().expect("busy port fails").to_string();
+        let message = result.err().unwrap().to_string();
         assert!(message.contains("is in use"), "{message}");
     }
 }
