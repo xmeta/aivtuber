@@ -114,7 +114,7 @@ pub use outputs::*;
 pub use pack_readiness::{PackReadiness, audit as audit_pack_readiness};
 pub use panel::{
     PANEL_CHAT_SOURCE, PANEL_STATE_SCHEMA, PanelService, PanelSettings, chat_envelope,
-    panel_settings,
+    panel_settings, port_fallback_setting,
 };
 pub use perception_service::*;
 pub use phrase_benchmark::*;

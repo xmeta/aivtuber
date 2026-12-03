@@ -2090,3 +2090,30 @@ fn the_hash_shape_check_is_strict() {
     assert!(!is_hash_prefix("abcdefg1"));
     assert!(!is_hash_prefix("abcd ef01"));
 }
+
+#[test]
+fn a_busy_panel_port_falls_back_and_the_origin_follows() {
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = holder.local_addr().unwrap().port();
+    let cfg = || LocalPanelConfig {
+        port: busy,
+        page_dir: None,
+        voice_search_endpoint: None,
+        avatar_staging_dir: None,
+    };
+    let (server, _inbox) = LocalPanelServer::start_with_fallback(cfg(), true).unwrap();
+    let bound = server.local_addr().port();
+    assert_ne!(bound, busy);
+    assert!(
+        server
+            .launch_url()
+            .starts_with(&format!("http://127.0.0.1:{bound}/#token="))
+    );
+    for result in [
+        LocalPanelServer::start_with_fallback(cfg(), false),
+        LocalPanelServer::start(cfg()),
+    ] {
+        let message = result.err().unwrap().to_string();
+        assert!(message.contains("is in use"), "{message}");
+    }
+}

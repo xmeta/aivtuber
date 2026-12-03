@@ -272,6 +272,7 @@ The executables (and the engine libraries beside them) come from the cargo targe
 |`ffplay was not found` / `ffmpeg was not found` |Install FFmpeg as above, open a new terminal, run `aivtuber-setup local` again. Without `ffplay` nothing is audible; without `ffmpeg` the cached reactions have no audio.
 |`no Vulkan loader was found` |It runs on the CPU. Update the GPU driver (Windows) or install `libvulkan1` and a Vulkan driver (Linux), then `aivtuber-setup local --llama-flavor vulkan`.
 |`port 18080 is already in use` |Another program listens there. Stop it, or change `AIVTUBER_SETUP_LLAMA_PORT` and the port in `AIVTUBER_OPENAI_ENDPOINT` in `local-profile.env`.
+|`ポート通知: ... は使用中のため、今回の起動は N を使います` / `port notice: ... is busy; using N` |Another program (for example a chat overlay) holds 8765 or 8766, so this launch moved to a free loopback port. Use the URLs the app printed; the avatar URL in OBS changes for this launch. To keep a pinned port, free it and set `AIVTUBER_PORT_FALLBACK=false` in `local-profile.env` (the app then fails with a message naming the busy port and the variable to change).
 |Windows SmartScreen "protected your PC" |The programs are not code-signed. The checksum in step 2 is how you know the file is the one the release built.
 |`does not look like an extracted release archive` |Run `aivtuber-setup` from the unpacked folder, or pass `--root`.
 |===

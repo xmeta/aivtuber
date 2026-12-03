@@ -21,6 +21,49 @@ pub use panel::*;
 pub use presets::{PresetKind, PresetMapping, map_preset};
 pub use protocol::*;
 pub use server::LocalAvatarServer;
+
+/// How many ports above the requested one a fallback bind may try before it
+/// asks the OS for any free port (#569).
+pub const PORT_FALLBACK_SPAN: u16 = 10;
+
+/// Binds 127.0.0.1 only (never a wider address). With `fallback`, a port that
+/// is already in use (and only that error) is replaced by the next
+/// [`PORT_FALLBACK_SPAN`] ports and then by an OS-chosen one; the bound port
+/// is whatever `local_addr()` reports. Any other error is returned untouched.
+pub(crate) fn bind_loopback(port: u16, fallback: bool) -> std::io::Result<std::net::TcpListener> {
+    bind_loopback_with(port, fallback, |p| {
+        std::net::TcpListener::bind(std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            p,
+        ))
+    })
+}
+
+fn bind_loopback_with<T>(
+    port: u16,
+    fallback: bool,
+    mut bind: impl FnMut(u16) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let first = bind(port);
+    let in_use =
+        |r: &std::io::Result<T>| matches!(r, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse);
+    // Port 0 already means "any free port"; there is nothing to fall back to.
+    if !fallback || port == 0 || !in_use(&first) {
+        return first;
+    }
+    let mut last = first;
+    let candidates = (1..=PORT_FALLBACK_SPAN)
+        .filter_map(|offset| port.checked_add(offset))
+        .chain(std::iter::once(0));
+    for candidate in candidates {
+        last = bind(candidate);
+        if !in_use(&last) {
+            break;
+        }
+    }
+    last
+}
+
 pub use vrm::{VrmError, VrmMeta, VrmSpec, VrmWarning};
 
 use std::collections::{BTreeMap, VecDeque};
@@ -346,5 +389,78 @@ impl LocalAvatarHandle {
 
     pub fn origin(&self) -> &str {
         &self.shared.origin
+    }
+}
+
+#[cfg(test)]
+mod bind_fallback_tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    fn busy() -> Error {
+        Error::new(ErrorKind::AddrInUse, "busy")
+    }
+
+    #[test]
+    fn a_busy_port_moves_to_the_next_free_one() {
+        let mut tried = Vec::new();
+        let got = bind_loopback_with(8765, true, |p| {
+            tried.push(p);
+            if p < 8767 { Err(busy()) } else { Ok(p) }
+        });
+        assert_eq!(got.unwrap(), 8767);
+        assert_eq!(tried, [8765, 8766, 8767]);
+    }
+
+    #[test]
+    fn the_fallback_is_bounded_and_ends_with_an_os_chosen_port() {
+        let mut tried = Vec::new();
+        let got = bind_loopback_with(8765, true, |p| {
+            tried.push(p);
+            if p == 0 { Ok(40000) } else { Err(busy()) }
+        });
+        assert_eq!(got.unwrap(), 40000);
+        assert_eq!(tried.len(), 1 + usize::from(PORT_FALLBACK_SPAN) + 1);
+        assert_eq!(tried.last(), Some(&0));
+        let mut all_busy = 0;
+        let err = bind_loopback_with(8765, true, |_| -> std::io::Result<u16> {
+            all_busy += 1;
+            Err(busy())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+        assert_eq!(all_busy, 12);
+    }
+
+    #[test]
+    fn the_top_of_the_port_range_does_not_overflow() {
+        let mut tried = Vec::new();
+        let _ = bind_loopback_with(65535, true, |p| {
+            tried.push(p);
+            if p == 0 { Ok(p) } else { Err(busy()) }
+        });
+        assert_eq!(tried, [65535, 0]);
+    }
+
+    #[test]
+    fn only_addr_in_use_falls_back() {
+        let mut calls = 0;
+        let err = bind_loopback_with(8765, true, |_| -> std::io::Result<u16> {
+            calls += 1;
+            Err(Error::new(ErrorKind::PermissionDenied, "denied"))
+        })
+        .unwrap_err();
+        assert_eq!((calls, err.kind()), (1, ErrorKind::PermissionDenied));
+    }
+
+    #[test]
+    fn opting_out_or_asking_for_port_zero_binds_once() {
+        let mut calls = 0;
+        let err = bind_loopback_with(8765, false, |_| -> std::io::Result<u16> {
+            calls += 1;
+            Err(busy())
+        })
+        .unwrap_err();
+        assert_eq!((calls, err.kind()), (1, ErrorKind::AddrInUse));
     }
 }

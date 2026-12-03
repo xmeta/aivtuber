@@ -85,6 +85,21 @@ pub struct PanelSettings {
     /// on by default degrades to a log line if its port is taken; an explicit
     /// request is a startup error.
     pub explicit: bool,
+    /// Move to a free loopback port when `port` is busy (#569); turned off by
+    /// `AIVTUBER_PORT_FALLBACK=false`.
+    pub port_fallback: bool,
+}
+
+/// `AIVTUBER_PORT_FALLBACK` (default on): shared by the avatar and the panel.
+pub fn port_fallback_setting(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, String> {
+    match get("AIVTUBER_PORT_FALLBACK").map(|v| v.to_ascii_lowercase()) {
+        None => Ok(true),
+        Some(v) if matches!(v.as_str(), "1" | "true" | "yes" | "on") => Ok(true),
+        Some(v) if matches!(v.as_str(), "0" | "false" | "no" | "off") => Ok(false),
+        Some(_) => {
+            Err("AIVTUBER_PORT_FALLBACK must be true/false, 1/0, yes/no, or on/off".to_owned())
+        }
+    }
 }
 
 /// Settings from environment lookups. `default_on` is the local profile's
@@ -131,6 +146,7 @@ pub fn panel_settings(
         port,
         page_dir,
         explicit: requested == Some(true),
+        port_fallback: port_fallback_setting(get)?,
     }))
 }
 
@@ -206,12 +222,15 @@ impl PanelService {
         voice_search_endpoint: Option<String>,
         avatar_staging_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let (server, inbox) = LocalPanelServer::start(LocalPanelConfig {
-            port: settings.port,
-            page_dir: settings.page_dir.clone(),
-            voice_search_endpoint,
-            avatar_staging_dir,
-        })
+        let (server, inbox) = LocalPanelServer::start_with_fallback(
+            LocalPanelConfig {
+                port: settings.port,
+                page_dir: settings.page_dir.clone(),
+                voice_search_endpoint,
+                avatar_staging_dir,
+            },
+            settings.port_fallback,
+        )
         .map_err(|error| error.to_string())?;
         Ok(Self {
             server,
@@ -230,6 +249,11 @@ impl PanelService {
     /// per-launch secret in the fragment. Do not log it.
     pub fn launch_url(&self) -> String {
         self.server.launch_url()
+    }
+
+    /// The port actually bound (differs from the setting after a fallback).
+    pub fn local_port(&self) -> u16 {
+        self.server.local_addr().port()
     }
 
     /// The app changed something the published state shows after this turn's
@@ -723,6 +747,21 @@ mod tests {
             !log.due(auth(31), 2 * REFUSAL_LOG_INTERVAL_MS + 5_000),
             "unchanged"
         );
+    }
+
+    #[test]
+    fn the_port_fallback_is_on_unless_opted_out() {
+        let get = |pairs: &'static [(&'static str, &'static str)]| {
+            panel_settings(true, &env(pairs))
+                .unwrap()
+                .unwrap()
+                .port_fallback
+        };
+        assert!(get(&[]));
+        assert!(get(&[("AIVTUBER_PORT_FALLBACK", "true")]));
+        assert!(!get(&[("AIVTUBER_PORT_FALLBACK", "false")]));
+        assert!(!get(&[("AIVTUBER_PORT_FALLBACK", "0")]));
+        assert!(panel_settings(true, &env(&[("AIVTUBER_PORT_FALLBACK", "maybe")])).is_err());
     }
 
     #[test]
