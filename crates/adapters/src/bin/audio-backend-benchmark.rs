@@ -183,7 +183,7 @@ mod windows_bench {
                 resource_sample = process_snapshot(child.id());
             }
             let started = Instant::now();
-            child.kill()?;
+            let _ = child.kill();
             child.wait()?;
             values.push(micros(started.elapsed()));
         }

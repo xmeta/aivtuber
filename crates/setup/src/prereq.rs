@@ -77,6 +77,17 @@ pub fn check() -> Report {
     }
 }
 
+/// Package-manager launcher directories (Chocolatey, Scoop). A program found
+/// there is a small shim that starts the real one; the app now ends the whole
+/// process tree, so this is advisory only (#570).
+fn is_launcher_shim(path: &Path) -> bool {
+    let lower = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    lower.contains("/chocolatey/bin/") || lower.contains("/scoop/shims/")
+}
+
 impl Report {
     /// Human-readable warnings, each with the remedy.
     pub fn warnings(&self) -> Vec<String> {
@@ -90,6 +101,12 @@ impl Report {
             out.push(format!(
                 "ffplay was not found on PATH: the avatar will be silent until it is installed; {install}."
             ));
+        }
+        if self.ffplay.as_deref().is_some_and(is_launcher_shim) {
+            out.push(
+                "ffplay on PATH is a package-manager launcher shim (Chocolatey or Scoop) that starts the real ffplay as a child process. The app ends the whole player process tree on stop, so this works; if the avatar keeps talking after Stop or Mute, install FFmpeg directly (`winget install Gyan.FFmpeg`) and put its bin folder first on PATH."
+                    .to_owned(),
+            );
         }
         if self.ffmpeg.is_none() {
             out.push(format!(
@@ -147,5 +164,26 @@ mod tests {
             vulkan: Vulkan::Found("c".into()),
         };
         assert!(ok.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_launcher_shim_ffplay_gets_an_advisory_warning() {
+        for shim in [
+            r"C:\ProgramData\chocolatey\bin\ffplay.exe",
+            r"C:\Users\me\scoop\shims\ffplay.exe",
+            "/home/me/Scoop/shims/ffplay",
+        ] {
+            assert!(is_launcher_shim(Path::new(shim)), "{shim}");
+        }
+        assert!(!is_launcher_shim(Path::new(r"C:\ffmpeg\bin\ffplay.exe")));
+        assert!(!is_launcher_shim(Path::new("/usr/bin/ffplay")));
+        let report = Report {
+            ffplay: Some(r"C:\ProgramData\chocolatey\bin\ffplay.exe".into()),
+            ffmpeg: Some("b".into()),
+            vulkan: Vulkan::Found("c".into()),
+        };
+        let warnings = report.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("launcher shim"));
     }
 }
