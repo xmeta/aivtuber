@@ -1,3 +1,4 @@
+import { FRAMING_PREVIEW } from "./framing";
 import { activeIdUrl, parseActiveSelection, RELOAD_POLL_MS, tokenProblem, tokenProblemMessage, TokenRejectedError } from "./model-source";
 import { showAvatarProblem } from "./page-problem";
 import { bindSelectionRevision } from "./renderer-connection";
@@ -5,6 +6,7 @@ import { bindSelectionRevision } from "./renderer-connection";
 async function boot(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const token = params.get("token") ?? "";
+  let savePreviewFraming: (() => void) | undefined;
   if (!params.has("model") && tokenProblem(token) === null) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -37,6 +39,7 @@ async function boot(): Promise<void> {
         const next = await read();
         if (!stopped && next && (!baseline || next.id !== baseline.id || next.model !== baseline.model || next.revision !== baseline.revision)) {
           stopped = true;
+          savePreviewFraming?.();
           location.reload();
           return;
         }
@@ -49,12 +52,19 @@ async function boot(): Promise<void> {
       return;
     }
   }
-  if (/\.(inp|inx)$/i.test(params.get("model") ?? "")) {
+  const model = params.get("model") ?? "";
+  const isInochi = /\.(inp|inx)$/i.test(model);
+  const isMesh = model.endsWith(".mavatar");
+  if (params.get(FRAMING_PREVIEW) === "1" && (isInochi || isMesh)) {
+    showAvatarProblem("framing-problem", "構図プレビューを使うには、操作パネルでVRMモデルを選択してください。");
+    return;
+  }
+  if (isInochi) {
     await (await import("./inochi")).startInochiRenderer(params);
-  } else if (params.get("model")?.endsWith(".mavatar")) {
+  } else if (isMesh) {
     await (await import("./mesh")).startMeshRenderer(params);
   } else {
-    await import("./main");
+    ({ savePreviewFraming } = await import("./main"));
   }
 }
 void boot().catch(() => showAvatarProblem("avatar-problem",

@@ -1,6 +1,8 @@
 // Local operation panel page (issue #335). Plain DOM, no framework. It talks
 // to the same origin only, holds the per-launch secret in memory (received once
 // in the URL fragment), and renders every server string with textContent.
+import { framingPreviewUrl } from "./framing";
+import { copyText, OBS_COPY_DONE, OBS_COPY_MANUAL } from "./obs-clipboard";
 import {
   type ChatEntry,
   type ChatPlatform,
@@ -80,9 +82,6 @@ import {
   bubbleMeta,
   repliesFor,
   safeAvatarUrl,
-  copyText,
-  OBS_COPY_DONE,
-  OBS_COPY_MANUAL,
   searchPageCount,
   shouldReloadForHash,
   statusRows,
@@ -888,6 +887,12 @@ let obsUrl: string | null = null;
 function renderObsUrl(url: string | null): void {
   obsUrl = url;
   $("obs-url").hidden = url === null;
+  const link = $<HTMLAnchorElement>("obs-framing-link");
+  if (url === null) {
+    link.removeAttribute("href");
+  } else {
+    link.href = framingPreviewUrl(url);
+  }
 }
 
 async function copyObsUrl(): Promise<void> {
