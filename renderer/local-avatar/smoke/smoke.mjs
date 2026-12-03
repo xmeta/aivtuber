@@ -8,6 +8,7 @@
 //
 // Env: SMOKE_BROWSER_CHANNEL=msedge|chrome  use a system browser instead of
 //                                           Playwright's bundled Chromium
+//      SMOKE_BROWSER_EXECUTABLE=/path/to/chromium  use a specific executable
 //      SMOKE_GPU=1                          do not force SwiftShader
 import { spawn } from "node:child_process";
 import { cpSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -102,6 +103,21 @@ function analyze(pngBuf) {
   return { width, height, corners, middleOpaque };
 }
 
+function avatarBounds(pngBuf) {
+  const { width, height, alphaAt } = decodePng(pngBuf);
+  let left = width, right = 0, top = height, bottom = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (alphaAt(x, y) < 128) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  return [left, right, top, bottom];
+}
+
 // ---- host process (the real Rust server) -------------------------------------
 const pageDir = mkdtempSync(join(tmpdir(), "local-avatar-smoke-"));
 cpSync(dist, pageDir, { recursive: true });
@@ -135,10 +151,11 @@ try {
   check("host serves on loopback", launchUrl.hostname === "127.0.0.1");
 
   const channel = process.env.SMOKE_BROWSER_CHANNEL || undefined;
+  const executablePath = process.env.SMOKE_BROWSER_EXECUTABLE || undefined;
   const gpuArgs = process.env.SMOKE_GPU === "1" ? [] : [
     "--disable-gpu", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
   ];
-  browser = await chromium.launch({ channel, headless: true, args: gpuArgs });
+  browser = await chromium.launch({ channel, executablePath, headless: true, args: gpuArgs });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" }); // idle must not follow it (#387)
   const problems = [];
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
@@ -244,6 +261,67 @@ try {
   const postPng = await page.screenshot({ omitBackground: true });
   writeFileSync(join(outDir, "after-reload.png"), postPng);
   check("avatar still drawn after reload", analyze(postPng).middleOpaque > 2000);
+
+  // 5. Frame the avatar in a separate preview while the live renderer is connected.
+  // Keep both canvases small while they share one software renderer.
+  await page.setViewportSize({ width: 640, height: 360 });
+  const portrait = { width: 360, height: 480 };
+  const preview = await browser.newPage({ viewport: portrait });
+  preview.setDefaultTimeout(30000);
+  preview.on("pageerror", (e) => problems.push(`framing pageerror: ${e.message}`));
+  let previewSockets = 0;
+  preview.on("websocket", () => { previewSockets++; });
+  await preview.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  const previewUrl = new URL(launchUrl);
+  previewUrl.searchParams.set("framing", "1");
+  previewUrl.searchParams.set("idle", "0");
+  await preview.goto(previewUrl.href);
+  await preview.locator("#framing-tools").waitFor({ state: "visible" });
+  await preview.waitForFunction(() => window.__avatarDebug?.snapshot().frame > 0);
+  const copy = preview.locator("#framing-copy");
+  const fallback = preview.locator("#framing-url");
+  const copyUrl = async () => {
+    await copy.click();
+    await fallback.waitFor({ state: "visible" });
+    return new URL(await fallback.inputValue());
+  };
+  const portraitPng = () => preview.screenshot({
+    omitBackground: true,
+    style: "#framing-tools { visibility: hidden } canvas { outline: none !important }",
+  });
+  const startBounds = avatarBounds(await portraitPng());
+  await preview.mouse.move(180, 240);
+  await preview.mouse.down();
+  await preview.mouse.move(207, 264, { steps: 3 });
+  await preview.mouse.up();
+  check("framing drag moves the avatar", (await copyUrl()).searchParams.get("frameX") === "0.075");
+  const canvas = preview.locator("canvas");
+  await canvas.evaluate((el) => el.dispatchEvent(new WheelEvent("wheel", {
+    clientX: 180, clientY: 240, deltaY: -150, cancelable: true,
+  })));
+  await canvas.press("ArrowRight");
+  const adjusted = await copyUrl();
+  check("wheel zoom and keyboard pan are copied", adjusted.searchParams.get("zoom") === "1.2523" && adjusted.searchParams.get("frameX") === "0.1189");
+  check("copied URL preserves token and omits preview mode", !adjusted.searchParams.has("framing") && adjusted.searchParams.get("token") === launchUrl.searchParams.get("token"));
+  check("manual URL field is selected", await fallback.evaluate((el) => el.selectionStart === 0 && el.selectionEnd === el.value.length));
+  const previewBounds = avatarBounds(await portraitPng());
+  check("rendered portrait avatar shifts and grows", previewBounds[1] > startBounds[1] + 18 && previewBounds[1] - previewBounds[0] > startBounds[1] - startBounds[0] + 8, `${startBounds} -> ${previewBounds}`);
+  await preview.locator("#framing-reset").click();
+  const resetUrl = await copyUrl();
+  check("framing reset removes overrides", ["frameX", "frameY", "zoom"].every((key) => !resetUrl.searchParams.has(key)));
+  check("framing preview leaves the live connection alone", previewSockets === 0 && (await snap()).epoch === after.epoch && (await health()).state === "Ready");
+  await preview.close();
+
+  await page.setViewportSize(portrait);
+  await page.goto(adjusted.href);
+  await until(async () => (await snap())?.ready, "framed live renderer ready");
+  const framedPng = await page.screenshot({ omitBackground: true });
+  const framedBounds = avatarBounds(framedPng);
+  check("live URL reproduces the preview framing", framedBounds.every((value, i) => Math.abs(value - previewBounds[i]) <= 8));
+  check("framed live render is transparent and hides the controls", analyze(framedPng).corners.slice(0, 2).every((v) => v === 0) && !(await page.locator("#framing-tools").isVisible()));
+
   check("no page errors or CSP violations", problems.length === 0, [...new Set(problems)].slice(0, 5).join(" | "));
   exitCode = failures.length === 0 ? 0 : 1;
 } catch (error) {
