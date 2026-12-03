@@ -164,6 +164,22 @@ fn local_dry_run_output_ends_with_the_japanese_first_next_steps_block() {
 }
 
 #[test]
+fn local_setup_prints_an_explicit_start_command_when_hybrid_is_present() {
+    let root = fake_release("cli-local-with-hybrid");
+    fs::write(root.join("hybrid-profile.env"), b"existing profile").unwrap();
+    let output = run(&["local", "--dry-run", "--root", root.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", text(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let env_file = root.join("local-profile.env");
+    let start = stdout
+        .lines()
+        .find(|line| line.starts_with("  ") && line.contains("start --env-file"))
+        .expect("an unambiguous start command");
+    assert!(start.contains(env_file.to_str().unwrap()), "{start}");
+    assert!(!env_file.exists());
+}
+
+#[test]
 fn the_perception_dry_run_names_the_vision_files_the_vram_and_the_extra_duty() {
     let root = fake_release("cli-dry-perception");
     let before = listing(&root);
