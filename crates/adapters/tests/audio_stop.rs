@@ -2,7 +2,8 @@
 //! process and no audio device (the "player" is a script that sleeps).
 
 use aivtuber_adapters::{
-    AudioPlayRequest, AudioPlayer, AudioStopOutcome, ProcessAudioConfig, ProcessAudioPlayer,
+    AudioPlayRequest, AudioPlayer, AudioStopOutcome, MAX_QUEUED_PLAYS, ProcessAudioConfig,
+    ProcessAudioPlayer, QUEUED_PLAY_MAX_WAIT,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -83,6 +84,11 @@ fn stop_ends_a_running_player_process_and_reports_a_hard_stop() {
 /// player (`leaf`) as a child and waits for it, like a Chocolatey `ffplay.exe`.
 /// The leaf appends to `<clip>.beat`, so liveness is observable on any OS.
 fn shim_player(name: &str) -> (ProcessAudioPlayer, PathBuf) {
+    shim_player_with_clip_ms(name, None)
+}
+
+/// As [`shim_player`], but every clip lasts `clip_ms` and then ends by itself.
+fn shim_player_with_clip_ms(name: &str, clip_ms: Option<u64>) -> (ProcessAudioPlayer, PathBuf) {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("audio-tree-{name}"));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("root");
@@ -92,7 +98,10 @@ fn shim_player(name: &str) -> (ProcessAudioPlayer, PathBuf) {
     let player = ProcessAudioPlayer::new(ProcessAudioConfig {
         root: root.clone(),
         program: env!("CARGO_BIN_EXE_audio-player-double").to_owned(),
-        args: vec!["shim".to_owned(), "{audio}.beat".to_owned()],
+        args: ["shim".to_owned(), "{audio}.beat".to_owned()]
+            .into_iter()
+            .chain(clip_ms.map(|ms| ms.to_string()))
+            .collect(),
     })
     .expect("player");
     (player, root)
@@ -162,6 +171,113 @@ fn a_stop_then_the_next_phrase_leaves_one_live_player_tree() {
         AudioStopOutcome::HardStopped
     );
     assert!(silent(&root, "b.opus"));
+}
+
+fn continuation(player: &ProcessAudioPlayer, clip: &str, id: u64) {
+    player
+        .play(&AudioPlayRequest {
+            id: Some(id),
+            audio_ref: format!("audio://{clip}"),
+            speed_factor: 1.0,
+            continuation: true,
+        })
+        .expect("play");
+}
+
+/// The #575 regression, as seen live: phrase 1 is handed over while phrase 0's
+/// tree is still alive (the scheduler's logical start precedes the real end by
+/// the player's start-up and device tail). It must wait, never sound on top.
+#[test]
+fn a_phrase_handed_over_during_the_previous_tree_waits_for_it() {
+    let (player, root) = shim_player_with_clip_ms("serialize", Some(500));
+    play(&player, "a.opus");
+    assert!(sounding(&root, "a.opus"));
+    continuation(&player, "b.opus", 2);
+    assert_eq!(player.queued_plays(), 1, "the second phrase waits");
+    let mut max_trees = 0;
+    let finished = wait_until(Duration::from_secs(10), || {
+        max_trees = max_trees.max(player.tracked_processes());
+        beats(&root, "b.opus") > 0 && player.tracked_processes() == 0
+    });
+    assert!(finished, "the queued phrase plays and ends");
+    assert_eq!(max_trees, 1, "never two trees at once");
+    // The first clip is over before the second one beats at all.
+    let a_final = beats(&root, "a.opus");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(beats(&root, "a.opus"), a_final);
+    assert_eq!(player.queued_plays(), 0);
+    let stats = player.queue_stats();
+    assert_eq!(
+        (stats.queued, stats.dropped_stale, stats.dropped_overflow),
+        (1, 0, 0)
+    );
+}
+
+/// Stop, mute and barge-in reach the player through `stop`: it ends the tree
+/// in flight and discards what waits, so nothing starts afterwards.
+#[test]
+fn stop_discards_phrases_waiting_behind_the_tree() {
+    let (player, root) = shim_player("stop-queue");
+    play(&player, "a.opus");
+    assert!(sounding(&root, "a.opus"));
+    continuation(&player, "b.opus", 2);
+    assert_eq!(player.queued_plays(), 1);
+    assert_eq!(
+        AudioPlayer::stop(&player, 0).expect("stop"),
+        AudioStopOutcome::HardStopped
+    );
+    assert_eq!(player.queued_plays(), 0);
+    assert!(silent(&root, "a.opus"));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        beats(&root, "b.opus"),
+        0,
+        "the discarded phrase never plays"
+    );
+    assert_eq!(player.tracked_processes(), 0);
+}
+
+/// A recalled (cancelled) phrase is removed from the queue.
+#[test]
+fn a_cancelled_queued_phrase_is_removed() {
+    let (player, root) = shim_player("cancel-queue");
+    play(&player, "a.opus");
+    assert!(sounding(&root, "a.opus"));
+    continuation(&player, "b.opus", 7);
+    assert!(player.cancel_queued(7));
+    assert!(!player.cancel_queued(7));
+    assert_eq!(player.queued_plays(), 0);
+    AudioPlayer::stop(&player, 0).expect("stop");
+}
+
+/// Bounded: a stalled player cannot pile up phrases.
+#[test]
+fn the_wait_queue_is_bounded_and_counts_overflow() {
+    let (player, _root) = shim_player("overflow");
+    play(&player, "a.opus");
+    for id in 0..(MAX_QUEUED_PLAYS as u64 + 2) {
+        continuation(&player, "b.opus", id);
+    }
+    assert_eq!(player.queued_plays(), MAX_QUEUED_PLAYS);
+    assert_eq!(player.queue_stats().dropped_overflow, 2);
+    AudioPlayer::stop(&player, 0).expect("stop");
+}
+
+/// No backlog burst: a phrase that waited past the bound is dropped and
+/// counted, never played late.
+#[test]
+fn a_stale_queued_phrase_is_dropped_not_played_late() {
+    let clip_ms = QUEUED_PLAY_MAX_WAIT.as_millis() as u64 + 800;
+    let (player, root) = shim_player_with_clip_ms("stale", Some(clip_ms));
+    play(&player, "a.opus");
+    assert!(sounding(&root, "a.opus"));
+    continuation(&player, "b.opus", 2);
+    assert!(wait_until(Duration::from_secs(15), || {
+        player.queue_stats().dropped_stale == 1 && player.tracked_processes() == 0
+    }));
+    assert_eq!(player.queue_stats().dropped_stale, 1);
+    assert_eq!(beats(&root, "b.opus"), 0, "the stale phrase stayed silent");
+    assert_eq!(player.queued_plays(), 0);
 }
 
 /// Manual check against the real `ffplay` on PATH (a Chocolatey or Scoop
