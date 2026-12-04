@@ -5,7 +5,10 @@
 //! (`leaf`, a copy of itself) as a child and waits for it. Killing only the
 //! shim therefore leaves the leaf running, which is the bug.
 //!
-//! `audio-player-double leaf <beat-file>` appends one byte to the beat file
+//! An optional third argument is the lifetime in milliseconds (a clip of that
+//! length); without it the leaf lives 60 s. The shim ends when its leaf does.
+//!
+//! `audio-player-double leaf <beat-file> [ms]` appends one byte to the beat file
 //! every 20 ms, so a test can tell whether it is alive without OS-specific
 //! process queries. It ends by itself after 60 s so a failed test cannot leave
 //! a process behind for long.
@@ -26,12 +29,17 @@ fn main() {
             let exe = std::env::current_exe().expect("current exe");
             let mut leaf = Command::new(exe)
                 .args(["leaf", beat])
+                .args(args.get(3))
                 .spawn()
                 .expect("spawn leaf");
             let _ = leaf.wait();
         }
         "leaf" => {
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let lifetime = args
+                .get(3)
+                .and_then(|ms| ms.parse().ok())
+                .map_or(Duration::from_secs(60), Duration::from_millis);
+            let deadline = Instant::now() + lifetime;
             while Instant::now() < deadline {
                 if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(beat) {
                     let _ = file.write_all(b".");
