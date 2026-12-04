@@ -77,6 +77,8 @@ import {
   parseSearchPage,
   parseState,
   pushChat,
+  conversation,
+  voiceEntries,
   replyRecordsFor,
   firstSeen,
   bubbleMeta,
@@ -105,6 +107,8 @@ history.replaceState(null, "", location.pathname);
 let state: PanelState | null = null;
 let chat: ChatEntry[] = [];
 const replySeen = new Map<number, number>();
+/** When this page first saw each microphone turn (#571); display only, bounded like `replySeen`. */
+const voiceSeen = new Map<number, number>();
 let connection: ConnectionKind = { kind: "connecting" };
 let focusedChat = false;
 let connectionLost = false;
@@ -213,10 +217,10 @@ function render(): void {
 
   const log = $("chat-log");
   log.replaceChildren();
-  const meta = (who: "operator" | "ai", ms: number): HTMLElement => {
+  const meta = (who: "operator" | "voice" | "ai", ms: number): HTMLElement => {
     const m = bubbleMeta(who, ms);
     const el = document.createElement("div");
-    el.className = `meta ${who === "operator" ? "mine" : "reply"}`;
+    el.className = `meta ${who === "ai" ? "reply" : "mine"}`;
     const label = document.createElement("span");
     label.textContent = m.label;
     const time = document.createElement("time");
@@ -224,8 +228,9 @@ function render(): void {
     el.append(label, time);
     return el;
   };
-  for (const entry of chat) {
-    log.append(meta("operator", entry.sentAt));
+  const voice = voiceEntries(state, (seq) => firstSeen(voiceSeen, seq, Date.now()));
+  for (const entry of conversation(chat, voice)) {
+    log.append(meta(entry.voice ? "voice" : "operator", entry.sentAt));
     const mine = document.createElement("div");
     mine.className = "bubble mine";
     mine.textContent = entry.text;
