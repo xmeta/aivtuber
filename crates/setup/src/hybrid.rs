@@ -17,7 +17,7 @@ use crate::config::ApiKey;
 use crate::local::{self, LocalOptions, Summary};
 use crate::manifest::Manifest;
 use crate::prereq;
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 /// The variable the key is read from. The app itself reads
@@ -110,104 +110,117 @@ pub fn resolve_models(named: &[String]) -> Result<Vec<String>, String> {
 pub fn resolve_api_key(
     env_value: Option<String>,
     interactive: bool,
-    prompt: impl FnOnce() -> Result<String, String>,
-) -> Result<ApiKey, String> {
+    prompt: impl FnOnce() -> io::Result<String>,
+) -> io::Result<ApiKey> {
     if let Some(value) = env_value.filter(|v| !v.trim().is_empty()) {
-        return ApiKey::parse(&value).map_err(|e| format!("{KEY_ENV}: {e}"));
+        return ApiKey::parse(&value)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{KEY_ENV}: {e}")));
     }
     if !interactive {
-        return Err(format!(
-            "no OpenRouter API key: set {KEY_ENV} in the environment (the key is never accepted as a command-line argument), or run this command from a terminal to be asked for it. Create a key at https://openrouter.ai/settings/keys"
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            format!(
+                "no OpenRouter API key: set {KEY_ENV} in the environment (the key is never accepted as a command-line argument), or run this command from a terminal to be asked for it. Create a key at https://openrouter.ai/settings/keys"
+            ),
         ));
     }
-    ApiKey::parse(&prompt()?)
+    ApiKey::parse(&prompt()?).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
-/// The hidden prompt on the real terminal.
-pub fn key_from_environment_or_prompt() -> Result<ApiKey, String> {
-    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    resolve_api_key(std::env::var(KEY_ENV).ok(), interactive, prompt_hidden)
+/// The masked prompt on the real terminal.
+pub fn key_from_environment_or_prompt() -> io::Result<ApiKey> {
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    resolve_api_key(std::env::var(KEY_ENV).ok(), interactive, || {
+        prompt_key().map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                error
+            } else {
+                io::Error::new(
+                    error.kind(),
+                    format!("cannot read the OpenRouter API key; set {KEY_ENV} instead"),
+                )
+            }
+        })
+    })
 }
 
-/// Reads one line from the terminal without echo. No crate and no `unsafe`
-/// (the repository forbids it): the system's own tool switches the echo off,
-/// `stty` on Unix and PowerShell's `Read-Host -AsSecureString` on Windows,
-/// both by absolute path so a look-alike earlier on PATH is never run. The key
-/// never appears in any argument; it travels over the terminal and, on
-/// Windows, a pipe back from PowerShell.
+fn prompt_key() -> io::Result<String> {
+    #[cfg(any(unix, windows))]
+    let _terminal = KeyTerminalMode::enter()?;
+    cliclack::password("OpenRouter APIキー（入力は非表示） / OpenRouter API key (hidden)")
+        .validate(|value: &String| ApiKey::parse(value).map(|_| ()))
+        .interact()
+}
+
 #[cfg(unix)]
-fn prompt_hidden() -> Result<String, String> {
-    use std::io::BufRead;
-    use std::process::{Command, Stdio};
-    let stty = |arg: &str| {
-        Command::new("/bin/stty")
-            .arg(arg)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    eprint!("OpenRouter API key (input is hidden): ");
-    let _ = std::io::stderr().flush();
-    if !stty("-echo") {
-        eprintln!();
-        return Err(format!(
-            "cannot turn terminal echo off to read the key; set {KEY_ENV} instead"
-        ));
+struct KeyTerminalMode(rustix::termios::Termios);
+
+#[cfg(unix)]
+impl KeyTerminalMode {
+    fn enter() -> io::Result<Self> {
+        use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+
+        let original = tcgetattr(io::stdin())?;
+        let mut prompt = original.clone();
+        // console restores the previous mode after each key it reads. Keep
+        // echo disabled between reads and handle Ctrl+C inside the prompt.
+        prompt
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL | LocalModes::ISIG);
+        tcsetattr(io::stdin(), OptionalActions::Now, &prompt)?;
+        Ok(Self(original))
     }
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-    stty("echo");
-    eprintln!();
-    read.map_err(|e| format!("cannot read the key: {e}"))?;
-    Ok(line)
+}
+
+#[cfg(unix)]
+impl Drop for KeyTerminalMode {
+    fn drop(&mut self) {
+        use rustix::termios::{OptionalActions, tcsetattr};
+
+        let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+    }
 }
 
 #[cfg(windows)]
-fn prompt_hidden() -> Result<String, String> {
-    use std::process::{Command, Stdio};
-    let root = std::env::var_os("SystemRoot")
-        .filter(|v| !v.is_empty())
-        .map_or_else(
-            || std::path::PathBuf::from("C:\\Windows"),
-            std::path::PathBuf::from,
-        );
-    let powershell = root
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    // The script holds no secret; the key is typed at the prompt it shows.
-    let script = "$s = Read-Host -AsSecureString 'OpenRouter API key (input is hidden)'; \
-                  $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); \
-                  [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b))";
-    let output = Command::new(powershell)
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| {
-            format!("cannot run PowerShell to read the key ({e}); set {KEY_ENV} instead")
-        })?;
-    if !output.status.success() {
-        return Err(format!(
-            "reading the key was cancelled or failed; set {KEY_ENV} instead"
-        ));
-    }
-    String::from_utf8(output.stdout).map_err(|_| "the key is not valid text".to_owned())
+struct KeyTerminalMode {
+    input: windows_sys::Win32::Foundation::HANDLE,
+    original: u32,
 }
 
-#[cfg(not(any(unix, windows)))]
-fn prompt_hidden() -> Result<String, String> {
-    Err(format!("no hidden prompt on this platform; set {KEY_ENV}"))
+#[cfg(windows)]
+impl KeyTerminalMode {
+    fn enter() -> io::Result<Self> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_PROCESSED_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+
+        // SAFETY: Use the process-owned standard input handle without closing
+        // it. GetConsoleMode takes a writable pointer to a single u32 and
+        // rejects invalid or non-console handles.
+        let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut original = 0;
+        if unsafe { GetConsoleMode(input, &mut original) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // console disables processed input for each key read. Keep it off
+        // between reads so Ctrl+C goes to the prompt rather than the process.
+        // SAFETY: The handle was verified by GetConsoleMode, and this changes
+        // only the processed-input bit.
+        if unsafe { SetConsoleMode(input, original & !ENABLE_PROCESSED_INPUT) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { input, original })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for KeyTerminalMode {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::SetConsoleMode;
+
+        // SAFETY: Restore the mode read from this same standard input handle.
+        unsafe { SetConsoleMode(self.input, self.original) };
+    }
 }
 
 /// Asks OpenRouter whether the key is accepted. On failure the error is a
@@ -340,7 +353,7 @@ mod tests {
 
     #[test]
     fn the_key_comes_from_the_environment_first_then_the_prompt_then_guidance() {
-        let never = || -> Result<String, String> { panic!("must not prompt") };
+        let never = || -> io::Result<String> { panic!("must not prompt") };
         let key = resolve_api_key(Some("sk-or-v1-abcdef123456\n".into()), true, never).unwrap();
         assert_eq!(key.expose(), "sk-or-v1-abcdef123456");
 
@@ -352,7 +365,7 @@ mod tests {
         assert_eq!(key.expose(), "sk-or-v1-typed-key-1");
 
         // No terminal and no variable: guidance that names the variable and not argv.
-        let err = resolve_api_key(None, false, never).unwrap_err();
+        let err = resolve_api_key(None, false, never).unwrap_err().to_string();
         assert!(
             err.contains(KEY_ENV) && err.contains("never accepted"),
             "{err}"
@@ -360,7 +373,9 @@ mod tests {
 
         // A bad value is refused without echoing it.
         let bad = "sk-or-v1-secret\nAIVTUBER_MODE=local";
-        let err = resolve_api_key(Some(bad.into()), true, never).unwrap_err();
+        let err = resolve_api_key(Some(bad.into()), true, never)
+            .unwrap_err()
+            .to_string();
         assert!(!err.contains("secret"), "{err}");
     }
 }

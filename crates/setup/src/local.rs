@@ -770,12 +770,13 @@ pub fn run<W: Write>(
         ));
     }
     ctx.say("  The full texts are in THIRD-PARTY-NOTICES.txt and docs/local-profile-quickstart.adoc section 8.");
+    let command = start_command(bin, &opts.env_file);
     ctx.say(if opts.dry_run {
         "\nStart (after a real run of this command)"
     } else {
         "\nStart"
     });
-    ctx.say(format!("  {}", start_command(bin, &opts.env_file)));
+    ctx.say(format!("  {command}"));
     // #397: the microphone is not opened until the operator asks for it.
     ctx.say(if hybrid.is_some() {
         "  voice input (the microphone) is off until you turn it on, with `start --voice-input on` or the switch in the operation panel; once on, the transcribed speech is sent to openrouter.ai as chat text; `start --voice-input off` or the panel turns it off again"
@@ -805,7 +806,7 @@ pub fn run<W: Write>(
             summary.warnings.len()
         ));
     }
-    for line in next_steps(&start_command(bin, &opts.env_file)) {
+    for line in next_steps(&command) {
         ctx.say(line);
     }
     Ok(summary)
@@ -823,7 +824,10 @@ pub fn start_command(root: &Path, env_file: &Path) -> String {
         }
     };
     let default_env = root.join("local-profile.env");
-    if env_file == default_env {
+    if env_file == default_env
+        && crate::start::default_env_file(root, &Path::is_file)
+            .is_ok_and(|selected| selected == env_file)
+    {
         format!("{} start", q(&setup))
     } else {
         format!("{} start --env-file {}", q(&setup), q(env_file))

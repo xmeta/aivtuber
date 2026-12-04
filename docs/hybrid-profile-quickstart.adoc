@@ -42,7 +42,9 @@ Read this before you run it. Under `hybrid`, every generated reply sends a bound
 
 == 2. Set up
 
-From the unpacked archive folder (a path without spaces, as for `local`):
+From the unpacked archive folder (a path without spaces, as for `local`), run `./aivtuber-setup` (Windows: `.\aivtuber-setup.exe`) in your terminal. Choose *OpenRouter* with the arrow keys, read the notice about usage charges and sending chat to OpenRouter, then confirm to begin. Setup ends with the licence duties and the command to start the hybrid profile.
+
+To supply options such as `--check-key`, run `hybrid` directly:
 
 [source,sh]
 ----
@@ -58,7 +60,7 @@ $env:OPENROUTER_API_KEY = "..."          # or leave it unset to be asked, with t
 .\aivtuber-setup.exe hybrid --check-key
 ----
 
-*The key is never accepted as a command-line argument* (arguments show up in process lists and shell history), and the setup never prints it. It is read from `OPENROUTER_API_KEY`, or, when that is unset and you are at a terminal, from a prompt with the input hidden. With neither, the command stops and says so; nothing is written. The hidden prompt uses the system's own tool (`stty` on Linux, PowerShell on Windows), so it adds no dependency. If it does not work in your terminal, use the environment variable.
+*The key is never accepted as a command-line argument* (arguments show up in process lists and shell history), and the setup never prints it. Both the guide and the `hybrid` command read `OPENROUTER_API_KEY` first. If it is unset or blank and you are at a terminal, they ask for the key with the input masked. Press Esc or Ctrl+C to cancel. When running without a terminal, set the environment variable.
 
 `--check-key` is optional: it asks OpenRouter (`GET https://openrouter.ai/api/v1/key`) whether the key works *before* anything is downloaded or written. If the key is refused, the account has no credit or the network is down, the command prints the reason (never the key or OpenRouter's reply) and leaves the machine untouched. Without it a bad key shows up only when the first reply fails.
 

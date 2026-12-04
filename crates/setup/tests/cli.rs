@@ -76,7 +76,9 @@ fn help_lists_the_subcommands() {
     let o = run(&["--help"]);
     assert!(o.status.success());
     let t = text(&o);
-    assert!(t.contains("local") && t.contains("start"), "{t}");
+    for needle in ["local", "hybrid", "start", "guided setup"] {
+        assert!(t.contains(needle), "{needle} missing from: {t}");
+    }
     let o = run(&["local", "--help"]);
     let t = text(&o);
     for flag in [
@@ -92,6 +94,16 @@ fn help_lists_the_subcommands() {
     ] {
         assert!(t.contains(flag), "{flag} missing from: {t}");
     }
+}
+
+#[test]
+fn no_arguments_without_a_terminal_prints_cli_usage() {
+    let o = run(&[]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(o.stdout.is_empty(), "{}", text(&o));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("Usage: aivtuber-setup"), "{stderr}");
+    assert!(!stderr.contains("Choose a profile"), "{stderr}");
 }
 
 #[test]
@@ -149,6 +161,22 @@ fn local_dry_run_output_ends_with_the_japanese_first_next_steps_block() {
         .collect();
     assert_eq!(got, expected.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(stdout.contains("\nStart (after a real run of this command)\n"));
+}
+
+#[test]
+fn local_setup_prints_an_explicit_start_command_when_hybrid_is_present() {
+    let root = fake_release("cli-local-with-hybrid");
+    fs::write(root.join("hybrid-profile.env"), b"existing profile").unwrap();
+    let output = run(&["local", "--dry-run", "--root", root.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", text(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let env_file = root.join("local-profile.env");
+    let start = stdout
+        .lines()
+        .find(|line| line.starts_with("  ") && line.contains("start --env-file"))
+        .expect("an unambiguous start command");
+    assert!(start.contains(env_file.to_str().unwrap()), "{start}");
+    assert!(!env_file.exists());
 }
 
 #[test]
