@@ -39,6 +39,8 @@ export interface PanelState {
   replies: { seq: number; event_id: string; text: string }[];
   /** Final microphone transcripts (#571); absent from an older host. */
   voice_turns?: VoiceTurnRecord[];
+  /** How panel lines ended without a reply (#572); absent from an older host. */
+  chat_ends?: ChatEndRecord[];
   avatar_url: string | null;
 }
 
@@ -79,6 +81,49 @@ export function parseVoiceTurns(value: unknown): VoiceTurnRecord[] {
     out.push({ seq: v.seq, event_id: v.event_id, text: v.text.slice(0, 401), status: v.status as VoiceTurnStatus });
   }
   return out;
+}
+
+export type ChatEndReason = "busy" | "superseded" | "not_selected" | "rate_limited" | "crowd" | "failed" | "cancelled" | "erased" | "shutdown";
+
+export interface ChatEndRecord {
+  event_id: string;
+  reason: ChatEndReason;
+}
+
+/** Entries the host keeps (`PANEL_LINE_END_CAPACITY`); the page accepts no more. */
+export const MAX_CHAT_ENDS = 32;
+
+const CHAT_END_TEXT: Record<ChatEndReason, string> = {
+  busy: "返答を見送りました(混雑)",
+  superseded: "返答を見送りました(新しいコメントに置き換わりました)",
+  not_selected: "返答を見送りました(他のコメントを優先しました)",
+  rate_limited: "返答を見送りました(短時間に続いたため)",
+  crowd: "返答を見送りました(みんなへの反応にまとめました)",
+  failed: "返答できませんでした",
+  cancelled: "停止操作のため返答を見送りました",
+  erased: "削除されたため返答を見送りました",
+  shutdown: "終了のため返答できませんでした",
+};
+
+/** Panel-line endings, only those with the documented shape. */
+export function parseChatEnds(value: unknown): ChatEndRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: ChatEndRecord[] = [];
+  for (const raw of value.slice(-MAX_CHAT_ENDS)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const v = raw as Record<string, unknown>;
+    if (typeof v.event_id !== "string" || typeof v.reason !== "string") continue;
+    if (!Object.hasOwn(CHAT_END_TEXT, v.reason)) continue;
+    out.push({ event_id: v.event_id, reason: v.reason as ChatEndReason });
+  }
+  return out;
+}
+
+/** The final status note of a panel line that ended without a reply, if any. */
+export function chatEndNote(state: PanelState | null, id: string | null): string | null {
+  if (state === null || id === null) return null;
+  const end = (state.chat_ends ?? []).find((e) => e.event_id === id);
+  return end === undefined ? null : CHAT_END_TEXT[end.reason];
 }
 
 export interface ModelOption {
@@ -312,6 +357,7 @@ export function parseState(value: unknown): PanelState | null {
   return {
     ...(v as PanelState),
     voice_turns: parseVoiceTurns(v.voice_turns),
+    chat_ends: parseChatEnds(v.chat_ends),
     status: {
       ...v.status,
       speaking: typeof v.status.speaking === "boolean" ? v.status.speaking : undefined,

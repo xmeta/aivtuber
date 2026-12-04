@@ -55,6 +55,10 @@ pub const MAX_AUDIENCE_SIGNALS: usize = 64;
 /// waits at most one reply time-to-live, so this only bounds a pathological
 /// burst; past it a carrier is not tracked (and so not session-logged).
 const MAX_TRACKED_CROWD_CARRIERS: usize = 256;
+/// Panel-line endings kept for the operator panel (#572); newest last.
+pub const PANEL_LINE_END_CAPACITY: usize = 32;
+/// Event id prefix of a line typed into the local operation panel.
+const PANEL_LINE_PREFIX: &str = "panel-chat-";
 
 /// Operator-facing configuration. Validated, never clamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +211,74 @@ impl ChatOutcome {
             Self::Deferred(_) => return None,
         })
     }
+}
+
+/// Why a panel chat line ended without a reply (#572). A short closed code;
+/// the panel page owns the wording. Display only: never read back into a
+/// decision, and it carries no text or actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelLineEndReason {
+    /// Too old, pushed out, or shed while the performer or lane was busy.
+    Busy,
+    /// A newer comment replaced it.
+    Superseded,
+    /// Valid but beyond the batch's selection capacity.
+    NotSelected,
+    /// Its sender was answered too recently or too often.
+    RateLimited,
+    /// Folded into a crowd reaction (or the crowd reacted too recently).
+    Crowd,
+    /// The reply path failed or refused it.
+    Failed,
+    /// The operator stopped it.
+    Cancelled,
+    /// Its sender's data was erased.
+    Erased,
+    /// The app shut down first.
+    Shutdown,
+}
+
+impl PanelLineEndReason {
+    /// `None` when the comment was handed to the performer path: its reply,
+    /// not an ending note, is then what the panel shows. No wildcard arm, so
+    /// a new outcome forces a decision here.
+    fn of(outcome: ChatOutcome) -> Option<Self> {
+        use DeferredOutcome as D;
+        Some(match outcome {
+            ChatOutcome::DispatchedNow | ChatOutcome::Deferred(D::Dispatched) => return None,
+            ChatOutcome::ExpiredBeforeDispatch
+            | ChatOutcome::ShedPendingOverflow
+            | ChatOutcome::Deferred(D::Expired | D::EvictedForCapacity) => Self::Busy,
+            ChatOutcome::Deferred(D::Superseded) => Self::Superseded,
+            ChatOutcome::NotSelectedCapacity => Self::NotSelected,
+            ChatOutcome::SuppressedActorCooldown
+            | ChatOutcome::SuppressedActorBatchCap
+            | ChatOutcome::Deferred(D::RejectedActorCap) => Self::RateLimited,
+            ChatOutcome::RepresentedByAggregate | ChatOutcome::SuppressedCrowdCooldown => {
+                Self::Crowd
+            }
+            ChatOutcome::DispatchFailed
+            | ChatOutcome::Deferred(
+                D::DispatchFailed | D::RevalidationRefused | D::RejectedInvalid,
+            ) => Self::Failed,
+            ChatOutcome::CancelledBeforeSelection | ChatOutcome::Deferred(D::OperatorCancelled) => {
+                Self::Cancelled
+            }
+            ChatOutcome::ErasedBeforeSelection | ChatOutcome::Deferred(D::Erased) => Self::Erased,
+            ChatOutcome::ShutdownBeforeSelection | ChatOutcome::Deferred(D::ShutdownDropped) => {
+                Self::Shutdown
+            }
+        })
+    }
+}
+
+/// The ending of one panel chat line, keyed by the event id the panel was
+/// given when it accepted the line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PanelLineEnd {
+    pub event_id: String,
+    pub reason: PanelLineEndReason,
 }
 
 /// One terminal record. Event id and logical time only: no text, no actor.
@@ -472,6 +544,8 @@ pub(crate) struct ChatBurstLane {
     /// #79: (carrier, reason) of routed carriers that ended unvoiced, not yet
     /// written to the session log. Ids and closed vocabulary only.
     crowd_ends: VecDeque<(String, &'static str)>,
+    /// Bounded display view of how panel lines ended (#572); never drained.
+    panel_ends: VecDeque<PanelLineEnd>,
     last_ms: u64,
     ack: crate::deferred_ack::AckGate,
 }
@@ -533,6 +607,7 @@ impl ChatBurstLane {
             crowd_notes: VecDeque::new(),
             crowd_carriers: BTreeSet::new(),
             crowd_ends: VecDeque::new(),
+            panel_ends: VecDeque::new(),
             last_ms: 0,
             ack: crate::deferred_ack::AckGate::new(config.deferred_ack),
         })
@@ -603,6 +678,11 @@ impl ChatBurstLane {
         self.crowd_ends.drain(..).collect()
     }
 
+    /// How panel chat lines ended without a reply, oldest first (#572).
+    pub(crate) fn panel_line_ends(&self) -> impl Iterator<Item = &PanelLineEnd> {
+        self.panel_ends.iter()
+    }
+
     /// A crowd carrier was answered with a non-verbal crowd reaction.
     pub(crate) fn note_crowd_non_verbal(&mut self) {
         self.metrics.crowd_non_verbal += 1;
@@ -648,6 +728,17 @@ impl ChatBurstLane {
                 self.crowd_ends.pop_front();
             }
             self.crowd_ends.push_back((event_id.clone(), reason));
+        }
+        if event_id.starts_with(PANEL_LINE_PREFIX)
+            && let Some(reason) = PanelLineEndReason::of(outcome)
+        {
+            if self.panel_ends.len() >= PANEL_LINE_END_CAPACITY {
+                self.panel_ends.pop_front();
+            }
+            self.panel_ends.push_back(PanelLineEnd {
+                event_id: event_id.chars().take(96).collect(),
+                reason,
+            });
         }
         self.records.push_back(ChatBurstRecord {
             event_id,
@@ -1508,5 +1599,63 @@ mod tests {
             authorization: None,
             payload: BTreeMap::from([("text".to_owned(), serde_json::json!("hello there"))]),
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_line_end_tests {
+    use super::*;
+    use DeferredOutcome as D;
+    use PanelLineEndReason as R;
+
+    #[test]
+    fn every_terminal_outcome_maps_to_an_ending_unless_it_was_answered() {
+        let cases = [
+            (ChatOutcome::DispatchedNow, None),
+            (ChatOutcome::Deferred(D::Dispatched), None),
+            (ChatOutcome::DispatchFailed, Some(R::Failed)),
+            (ChatOutcome::NotSelectedCapacity, Some(R::NotSelected)),
+            (ChatOutcome::SuppressedActorCooldown, Some(R::RateLimited)),
+            (ChatOutcome::SuppressedActorBatchCap, Some(R::RateLimited)),
+            (ChatOutcome::ShedPendingOverflow, Some(R::Busy)),
+            (ChatOutcome::ErasedBeforeSelection, Some(R::Erased)),
+            (ChatOutcome::CancelledBeforeSelection, Some(R::Cancelled)),
+            (ChatOutcome::ShutdownBeforeSelection, Some(R::Shutdown)),
+            (ChatOutcome::ExpiredBeforeDispatch, Some(R::Busy)),
+            (ChatOutcome::RepresentedByAggregate, Some(R::Crowd)),
+            (ChatOutcome::SuppressedCrowdCooldown, Some(R::Crowd)),
+            (ChatOutcome::Deferred(D::Expired), Some(R::Busy)),
+            (ChatOutcome::Deferred(D::Superseded), Some(R::Superseded)),
+            (ChatOutcome::Deferred(D::Erased), Some(R::Erased)),
+            (
+                ChatOutcome::Deferred(D::OperatorCancelled),
+                Some(R::Cancelled),
+            ),
+            (
+                ChatOutcome::Deferred(D::RevalidationRefused),
+                Some(R::Failed),
+            ),
+            (ChatOutcome::Deferred(D::DispatchFailed), Some(R::Failed)),
+            (ChatOutcome::Deferred(D::EvictedForCapacity), Some(R::Busy)),
+            (
+                ChatOutcome::Deferred(D::RejectedActorCap),
+                Some(R::RateLimited),
+            ),
+            (ChatOutcome::Deferred(D::RejectedInvalid), Some(R::Failed)),
+            (ChatOutcome::Deferred(D::ShutdownDropped), Some(R::Shutdown)),
+        ];
+        for (outcome, expected) in cases {
+            assert_eq!(PanelLineEndReason::of(outcome), expected, "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_reason_serializes_as_a_short_code() {
+        let end = PanelLineEnd {
+            event_id: "panel-chat-3".to_owned(),
+            reason: R::NotSelected,
+        };
+        let json = serde_json::to_string(&end).unwrap();
+        assert!(json.contains("\"reason\":\"not_selected\""), "{json}");
     }
 }
