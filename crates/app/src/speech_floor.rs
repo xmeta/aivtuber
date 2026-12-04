@@ -21,6 +21,8 @@ use aivtuber_runtime::{
 use aivtuber_scheduler::{FloorMetrics, FloorPolicy, OwnSpeechTracker, evaluate};
 use std::collections::VecDeque;
 
+use crate::voice_turns::{VOICE_TURN_CAPACITY, VoiceTurnStatus};
+
 /// What the raw VAD feed says about one speaker, with the feed's liveness.
 /// `feed_age_ms` is `None` when the sidecar reports no liveness (D6 then
 /// stays dormant and the S1 behaviour applies).
@@ -88,6 +90,9 @@ pub(crate) struct SpeechFloor {
     /// The performer's own speaking state, fed only by drained speech
     /// lifecycle events (#222 S3): no provider event and no scheduler status.
     own: OwnSpeechTracker,
+    /// Text and reason of finals dropped here, for the panel's voice view
+    /// (#571). Bounded; drained by the app each tick.
+    dropped: VecDeque<(String, VoiceTurnStatus)>,
 }
 
 impl SpeechFloor {
@@ -97,7 +102,20 @@ impl SpeechFloor {
             queue: VecDeque::new(),
             metrics: SpeechFloorMetrics::default(),
             own: OwnSpeechTracker::new(),
+            dropped: VecDeque::new(),
         })
+    }
+
+    fn note_dropped(&mut self, text: String, why: VoiceTurnStatus) {
+        if self.dropped.len() == VOICE_TURN_CAPACITY {
+            self.dropped.pop_front();
+        }
+        self.dropped.push_back((text, why));
+    }
+
+    /// Finals dropped since the last call, oldest first.
+    pub(crate) fn take_dropped(&mut self) -> Vec<(String, VoiceTurnStatus)> {
+        self.dropped.drain(..).collect()
     }
 
     pub(crate) fn config(&self) -> &FloorConfig {
@@ -132,7 +150,9 @@ impl SpeechFloor {
     pub(crate) fn clear(&mut self) -> usize {
         let dropped = self.queue.len();
         self.metrics.dropped_by_operator += dropped as u64;
-        self.queue.clear();
+        for waiting in std::mem::take(&mut self.queue) {
+            self.note_dropped(waiting.spoken.text, VoiceTurnStatus::Discarded);
+        }
         dropped
     }
 
@@ -164,13 +184,20 @@ impl SpeechFloor {
     ) -> Vec<SurfacedFinal> {
         let config = *self.policy.config();
         let before = self.queue.len();
-        self.queue
-            .retain(|w| now_ms.saturating_sub(w.since_ms) <= config.max_defer_ms);
+        let (kept, expired): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|w| now_ms.saturating_sub(w.since_ms) <= config.max_defer_ms);
+        self.queue = kept;
         self.metrics.dropped_expired += (before - self.queue.len()) as u64;
+        for waiting in expired {
+            self.note_dropped(waiting.spoken.text, VoiceTurnStatus::Expired);
+        }
 
         for spoken in incoming {
             if self.queue.len() >= config.max_deferred {
-                self.queue.pop_front();
+                if let Some(old) = self.queue.pop_front() {
+                    self.note_dropped(old.spoken.text, VoiceTurnStatus::Overflow);
+                }
                 self.metrics.dropped_overflow += 1;
             }
             self.queue.push_back(Waiting {

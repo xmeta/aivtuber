@@ -1979,3 +1979,51 @@ mod speech_floor_tests {
         assert!(app.speech_floor_decisions().is_empty());
     }
 }
+
+/// #571: the panel's voice view shows what was heard under the event id its
+/// reply will be recorded with, and a refused final keeps a status.
+#[test]
+fn heard_and_refused_finals_are_kept_for_the_panel() {
+    let mut app = default_app();
+    ingest_final(&mut app, "mic-local", 1, "こんにちは", 900, 1_000);
+    let reports = app.route_spoken_finals(1_000, 0);
+    let turns: Vec<_> = app.voice_turns().items().collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].text, "こんにちは");
+    assert_eq!(turns[0].status, VoiceTurnStatus::Heard);
+    assert_eq!(
+        turns[0].event_id.as_deref(),
+        Some(reports[0].event.event_id.as_str())
+    );
+
+    let mut refused = conversation_app(
+        Some(SpeechConversationConfig::default()),
+        SecurityRuntimeConfig::default(),
+        IngressPolicy::new(TrustLevel::Untrusted, &[SourceClass::PublicChat]),
+    );
+    ingest_final(&mut refused, "mic-local", 1, "聞こえますか", 900, 1_000);
+    refused.route_spoken_finals(1_000, 0);
+    let turn = refused.voice_turns().items().next().expect("turn");
+    assert_eq!(turn.status, VoiceTurnStatus::Refused);
+}
+
+/// #571: an over-long final is dropped whole for routing but still shown,
+/// cut to the display bound, with its status.
+#[test]
+fn an_oversize_final_is_shown_as_too_long() {
+    let mut app = conversation_app(
+        Some(SpeechConversationConfig {
+            max_text_chars: 10,
+            ..SpeechConversationConfig::default()
+        }),
+        SecurityRuntimeConfig::default(),
+        IngressPolicy::default(),
+    );
+    ingest_final(&mut app, "mic-local", 1, &"あ".repeat(30), 900, 1_000);
+    assert!(app.route_spoken_finals(1_000, 0).is_empty());
+    let turn = app.voice_turns().items().next().expect("turn");
+    assert_eq!(
+        (turn.status, turn.event_id.as_deref()),
+        (VoiceTurnStatus::TooLong, None)
+    );
+}

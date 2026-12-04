@@ -61,6 +61,7 @@ mod tool_execution;
 pub mod topics;
 mod tts_sidecar;
 mod voice_control;
+mod voice_turns;
 mod voicevox_bridge;
 
 pub use affect_judge::{
@@ -166,6 +167,9 @@ pub use voice_control::{
     AIVIS_KEY_FILE_VAR, PreviewSlot, PreviewThinking, VOICE_SETTINGS_VAR, VoiceController,
     VoiceEnvironment, VoiceKeyStatus, VoicePaths, VoiceStatus, is_valid_key, read_key_file,
     read_voice_settings,
+};
+pub use voice_turns::{
+    VOICE_TURN_CAPACITY, VOICE_TURN_MAX_CHARS, VoiceTurn, VoiceTurnStatus, VoiceTurns,
 };
 pub use voicevox_bridge::*;
 
@@ -1331,6 +1335,8 @@ where
     early_audio: Vec<AudioPlaybackCommand>,
     /// Text of the audio the output accepted, for the local panel (#335).
     recent_replies: RecentReplies,
+    /// Final microphone transcripts, for the local panel only (#571).
+    voice_turns: VoiceTurns,
     /// Text-free repeated-phrase measurement and initiative refusal (#89).
     repeat_guard: repeat_guard::RepeatGuard,
     max_dispatch_lateness_ms: u64,
@@ -1422,6 +1428,7 @@ where
             face_settle: None,
             early_audio: Vec::new(),
             recent_replies: RecentReplies::default(),
+            voice_turns: VoiceTurns::default(),
             repeat_guard: repeat_guard::RepeatGuard::random(),
             max_dispatch_lateness_ms,
             interaction_deadlines: InteractionDeadlinePolicy::default(),
@@ -2720,6 +2727,9 @@ where
         }
         if let Some(floor) = self.speech_floor.as_mut() {
             floor.clear();
+            for (text, why) in floor.take_dropped() {
+                self.voice_turns.record(None, &text, why);
+            }
         }
         self.speech_feed_heartbeat_ms = None;
         if let Some(barge_in) = self.speech_barge_in.as_mut() {
@@ -3061,12 +3071,17 @@ where
         if half_duplex {
             let before = finals.len();
             let playback = &self.speech_playback;
+            let voice_turns = &mut self.voice_turns;
             finals.retain(|spoken| {
-                !playback.covers(
+                let echo = playback.covers(
                     spoken
                         .observed_at_ms
                         .saturating_sub(spoken.covered_audio_ms),
-                )
+                );
+                if echo {
+                    voice_turns.record(None, &spoken.text, VoiceTurnStatus::Echo);
+                }
+                !echo
             });
             self.speech_playback.count_dropped(before - finals.len());
         }
@@ -3099,17 +3114,23 @@ where
                     reply_inbox,
                 }
             });
+            for (text, why) in floor.take_dropped() {
+                self.voice_turns.record(None, &text, why);
+            }
         }
-        let events: Vec<(EventEnvelope, u64)> = finals
-            .iter()
-            .filter_map(|spoken| {
-                conversation
-                    .envelope_for(spoken)
-                    .map(|event| (event, spoken.observed_at_ms))
-            })
-            .collect();
+        let mut events: Vec<(EventEnvelope, u64, String)> = Vec::with_capacity(finals.len());
+        for spoken in &finals {
+            match conversation.envelope_for(spoken) {
+                Some(event) => events.push((event, spoken.observed_at_ms, spoken.text.clone())),
+                None if spoken.text.chars().count() > conversation.config().max_text_chars => {
+                    self.voice_turns
+                        .record(None, &spoken.text, VoiceTurnStatus::TooLong);
+                }
+                None => {}
+            }
+        }
         let mut reports = Vec::with_capacity(events.len());
-        for (index, (event, observed_at_ms)) in events.into_iter().enumerate() {
+        for (index, (event, observed_at_ms, text)) in events.into_iter().enumerate() {
             let route_started = Instant::now();
             let result = serde_json::to_vec(&event)
                 .map_err(|error| AppError::Routing(error.to_string()))
@@ -3118,13 +3139,22 @@ where
                 });
             if let Some(conversation) = self.speech_conversation.as_mut() {
                 let metrics = conversation.metrics_mut();
-                match &result {
+                let status = match &result {
                     Ok(outcome) if outcome.admission == ContentAdmitDecision::Queued => {
                         metrics.admitted += 1;
+                        VoiceTurnStatus::Heard
                     }
-                    Ok(_) => metrics.dropped_by_runtime += 1,
-                    Err(_) => metrics.route_errors += 1,
-                }
+                    Ok(_) => {
+                        metrics.dropped_by_runtime += 1;
+                        VoiceTurnStatus::Refused
+                    }
+                    Err(_) => {
+                        metrics.route_errors += 1;
+                        VoiceTurnStatus::Failed
+                    }
+                };
+                self.voice_turns
+                    .record(Some(&event.event_id), &text, status);
             }
             reports.push(SpokenFinalReport {
                 event,
@@ -6130,6 +6160,11 @@ where
             Some(text.chars().take(initiative::TEXT_MAX_CHARS).collect());
         self.session_log_repeat_refusal(&event.event_id, verdict, (origin, age_ms, shown), now_ms);
         true
+    }
+
+    /// The last few final microphone transcripts (newest last), display only.
+    pub fn voice_turns(&self) -> &VoiceTurns {
+        &self.voice_turns
     }
 
     /// The last few replies the performer spoke (newest last).

@@ -131,6 +131,10 @@ import {
   VOICE_INPUT_EXPLANATION,
   MAX_VOICE_INPUT_REASON_CHARS,
   voiceView,
+  conversation,
+  voiceEntries,
+  parseVoiceTurns,
+  MAX_VOICE_TURNS,
 } from "../src/panel-core";
 
 const TOKEN = "ab".repeat(32);
@@ -175,6 +179,49 @@ describe("parseState", () => {
     expect(parseState(null)).toBeNull();
     expect(parseState("{}")).toBeNull();
     expect(state({ status: { muted: "yes" } })).toBeNull();
+  });
+});
+
+describe("voice turns (#571)", () => {
+  const turn = (seq: number, event_id: string | null, text: string, status = "heard") => ({ seq, event_id, text, status });
+
+  test("a heard turn is a voice entry with its reply attached by event id", () => {
+    const s = state({
+      voice_turns: [turn(1, "evt-speech-1", "おはよう")],
+      replies: [{ seq: 5, event_id: "evt-speech-1", text: "おはようございます" }, { seq: 6, event_id: "stdin-1", text: "other" }],
+    })!;
+    const [entry] = voiceEntries(s, () => 100);
+    expect(entry).toMatchObject({ id: "evt-speech-1", text: "おはよう", voice: true, sentAt: 100, note: "返答を待っています…" });
+    expect(repliesFor(s, entry.id)).toEqual(["おはようございます"]);
+    // The voice reply is not listed again as an unrelated reply.
+    expect(otherReplies(s)).toEqual([{ seq: 6, text: "other" }]);
+    expect(bubbleMeta("voice", 0).label).toContain("🎤");
+  });
+
+  test("a dropped or refused turn carries a short status", () => {
+    const s = state({ voice_turns: [turn(1, null, "x", "echo"), turn(2, "evt-speech-2", "y", "refused"), turn(3, null, "z", "overflow")] })!;
+    const notes = voiceEntries(s, () => 0).map((e) => e.note);
+    expect(new Set(notes).size).toBe(3);
+    for (const note of notes) expect(note.length).toBeGreaterThan(0);
+    expect(notes[0]).not.toBe("返答を待っています…");
+  });
+
+  test("typed and voice entries interleave by time and stay bounded", () => {
+    const typed = [{ id: "panel-chat-1", text: "a", sentAt: 10, note: "" }, { id: "panel-chat-2", text: "c", sentAt: 30, note: "" }];
+    const voice = [{ id: "evt-speech-1", text: "b", sentAt: 20, note: "", voice: true }];
+    expect(conversation(typed, voice).map((e) => e.text)).toEqual(["a", "b", "c"]);
+    const many = Array.from({ length: MAX_CHAT_LOG + 5 }, (_, i) => ({ id: null, text: String(i), sentAt: i, note: "", voice: true }));
+    expect(conversation([], many)).toHaveLength(MAX_CHAT_LOG);
+  });
+
+  test("an older host without voice turns, or malformed records, are tolerated", () => {
+    expect(state()!.voice_turns).toEqual([]);
+    expect(voiceEntries(null, () => 0)).toEqual([]);
+    const parsed = parseVoiceTurns([turn(1, "e", "ok"), { seq: "1" }, turn(2, "e", "x", "bogus"), turn(3, 5 as unknown as string, "x"), null]);
+    expect(parsed.map((t) => t.text)).toEqual(["ok"]);
+    const flood = parseVoiceTurns(Array.from({ length: 100 }, (_, i) => turn(i, null, "t")));
+    expect(flood).toHaveLength(MAX_VOICE_TURNS);
+    expect(parseVoiceTurns([turn(1, null, "あ".repeat(900))])[0].text.length).toBe(401);
   });
 });
 

@@ -165,6 +165,8 @@ struct PanelState<'a> {
     uptime_ms: u64,
     status: OperatorStatusSnapshot,
     replies: Vec<&'a crate::ReplyRecord>,
+    /// Final microphone transcripts, display only (#571).
+    voice_turns: Vec<&'a crate::VoiceTurn>,
     /// The avatar page, with its own per-launch secret; only an authenticated
     /// panel call can read it. `None` when the local avatar is not composed.
     avatar_url: Option<&'a str>,
@@ -656,6 +658,7 @@ impl PanelService {
             uptime_ms: now_ms,
             status: OperatorStatusSnapshot::from_app(app, now_ms),
             replies: app.recent_replies().items().collect(),
+            voice_turns: app.voice_turns().items().collect(),
             avatar_url: self.avatar_url.as_deref(),
         };
         if let Ok(json) = serde_json::to_string(&state) {
