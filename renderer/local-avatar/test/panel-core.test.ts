@@ -135,6 +135,9 @@ import {
   voiceEntries,
   parseVoiceTurns,
   MAX_VOICE_TURNS,
+  chatEndNote,
+  parseChatEnds,
+  MAX_CHAT_ENDS,
 } from "../src/panel-core";
 
 const TOKEN = "ab".repeat(32);
@@ -222,6 +225,34 @@ describe("voice turns (#571)", () => {
     const flood = parseVoiceTurns(Array.from({ length: 100 }, (_, i) => turn(i, null, "t")));
     expect(flood).toHaveLength(MAX_VOICE_TURNS);
     expect(parseVoiceTurns([turn(1, null, "あ".repeat(900))])[0].text.length).toBe(401);
+  });
+});
+
+describe("panel line endings (#572)", () => {
+  const end = (event_id: string, reason: string) => ({ event_id, reason });
+
+  test("a line the burst lane ended shows a short final status instead of waiting", () => {
+    const s = state({ chat_ends: [end("panel-chat-2", "busy"), end("panel-chat-3", "not_selected")] })!;
+    expect(chatEndNote(s, "panel-chat-2")).toBe("返答を見送りました(混雑)");
+    expect(chatEndNote(s, "panel-chat-3")).toContain("見送りました");
+    expect(chatEndNote(s, "panel-chat-3")).not.toBe(chatEndNote(s, "panel-chat-2"));
+  });
+
+  test("a line with no ending, an unknown id or an older host keeps its pending note", () => {
+    expect(chatEndNote(state()!, "panel-chat-1")).toBeNull();
+    expect(chatEndNote(state({ chat_ends: [end("panel-chat-2", "busy")] })!, "panel-chat-9")).toBeNull();
+    expect(chatEndNote(state({ chat_ends: [end("panel-chat-2", "busy")] })!, null)).toBeNull();
+    expect(chatEndNote(null, "panel-chat-2")).toBeNull();
+  });
+
+  test("malformed or unknown records are dropped and the list stays bounded", () => {
+    const parsed = parseChatEnds([end("a", "superseded"), end("b", "bogus"), { event_id: 5, reason: "busy" }, null, "x"]);
+    expect(parsed).toEqual([end("a", "superseded")]);
+    expect(parseChatEnds("nope")).toEqual([]);
+    expect(parseChatEnds(Array.from({ length: 100 }, (_, i) => end(`panel-chat-${i}`, "busy")))).toHaveLength(MAX_CHAT_ENDS);
+    for (const reason of ["busy", "superseded", "not_selected", "rate_limited", "crowd", "failed", "cancelled", "erased", "shutdown"]) {
+      expect(chatEndNote(state({ chat_ends: [end("x", reason)] })!, "x")).toBeTruthy();
+    }
   });
 });
 

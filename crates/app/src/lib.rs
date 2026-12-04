@@ -79,7 +79,7 @@ pub use budget::*;
 pub use chat_burst::{
     ChatBurstConfig, ChatBurstConfigError, ChatBurstMetrics, ChatBurstRecord, ChatOutcome,
     DeferredReplyReport, MAX_AUDIENCE_SIGNALS, MAX_CHAT_BURST_RECORDS, MAX_DEFERRED_REPORTS,
-    MAX_REPLY_TTL_MS,
+    MAX_REPLY_TTL_MS, PANEL_LINE_END_CAPACITY, PanelLineEnd, PanelLineEndReason,
 };
 pub use chat_ingress::{
     CHAT_RECORDS_PER_TICK, CHAT_SETTINGS_VAR, ChatIngressController, ChatIngressEnvironment,
@@ -3777,6 +3777,15 @@ where
         self.chat_burst
             .as_ref()
             .map(chat_burst::ChatBurstLane::metrics)
+    }
+
+    /// How panel chat lines ended without a reply, oldest first (#572).
+    /// Display only; empty unless the chat-burst lane is composed.
+    pub fn panel_line_ends(&self) -> Vec<&PanelLineEnd> {
+        self.chat_burst
+            .as_ref()
+            .map(|lane| lane.panel_line_ends().collect())
+            .unwrap_or_default()
     }
 
     /// Remove and return up to `max` terminal records (event id, logical

@@ -79,6 +79,7 @@ import {
   pushChat,
   conversation,
   voiceEntries,
+  chatEndNote,
   replyRecordsFor,
   firstSeen,
   bubbleMeta,
@@ -239,7 +240,7 @@ function render(): void {
     if (replies.length === 0) {
       const note = document.createElement("div");
       note.className = "note";
-      note.textContent = entry.note;
+      note.textContent = chatEndNote(state, entry.id) ?? entry.note;
       log.append(note);
     }
     for (const { seq, text } of replies) {
