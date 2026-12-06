@@ -13,24 +13,27 @@ fn player(name: &str, body_unix: &str, body_windows: &str) -> ProcessAudioPlayer
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("audio-stop-{name}"));
     fs::create_dir_all(&root).expect("root");
     fs::write(root.join("clip.opus"), b"not audio").expect("clip");
-    let script = if cfg!(windows) {
+    let (program, args) = if cfg!(windows) {
         let path = root.join("player.cmd");
         fs::write(&path, body_windows).expect("script");
-        path
+        (
+            path.to_string_lossy().into_owned(),
+            vec!["{audio}".to_owned()],
+        )
     } else {
         let path = root.join("player.sh");
         fs::write(&path, body_unix).expect("script");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
-        path
+        // Execute the shell binary so a write handle inherited by a concurrent
+        // fork cannot make the script fail to launch with ETXTBSY.
+        (
+            "/bin/sh".to_owned(),
+            vec![path.to_string_lossy().into_owned(), "{audio}".to_owned()],
+        )
     };
     ProcessAudioPlayer::new(ProcessAudioConfig {
         root,
-        program: script.to_string_lossy().into_owned(),
-        args: vec!["{audio}".to_owned()],
+        program,
+        args,
     })
     .expect("player")
 }
@@ -61,7 +64,7 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 fn stop_ends_a_running_player_process_and_reports_a_hard_stop() {
     let player = player(
         "running",
-        "#!/bin/sh\nsleep 30\n",
+        "exec sleep 30\n",
         "@ping -n 30 127.0.0.1 >nul\r\n",
     );
     player.play(&request()).expect("play");
@@ -344,7 +347,7 @@ fn real_ffplay_is_gone_after_stop_even_behind_a_shim() {
 /// and finished processes do not pile up in the tracking list.
 #[test]
 fn a_finished_player_is_forgotten_and_stop_says_nothing_was_playing() {
-    let player = player("finished", "#!/bin/sh\nexit 0\n", "@exit /b 0\r\n");
+    let player = player("finished", "exit 0\n", "@exit /b 0\r\n");
     for _ in 0..3 {
         player.play(&request()).expect("play");
     }
