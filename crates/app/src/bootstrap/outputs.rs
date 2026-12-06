@@ -16,6 +16,7 @@ use aivtuber_app::{
     NoopStreamOutput, ObsProgramSceneSource, ObsStreamOutput, PanelService, PerceptionService,
     PerceptionServiceConfig, ProducerWorker, PuruPuruAvatarOutput, RuntimeRetentionPolicy,
     SceneContextService, StreamOutput, VtsAvatarOutput, VtsPlaybackConfig, panel_settings,
+    port_fallback_setting,
 };
 use aivtuber_domain::{LocalControlIngress, MAX_OBS_SCENE_MAP_BYTES, ObsSceneMap};
 use aivtuber_runtime::PerceptionGovernorConfig;
@@ -135,7 +136,27 @@ pub(crate) fn build_local_avatar_output(
             return Err("AIVTUBER_LOCAL_AVATAR_MESH_MODEL must name a .mavatar file in the avatar page directory (ASCII letters, digits, dot, dash, underscore)".into());
         }
     }
-    let server = LocalAvatarServer::start(config)?;
+    let requested_port = config.port;
+    let fallback = port_fallback_setting(&|name| env_optional(name))?;
+    let server = LocalAvatarServer::start_with_fallback(config, fallback).map_err(|error| {
+        bind_failure(
+            "アバター",
+            "avatar",
+            "AIVTUBER_LOCAL_AVATAR_PORT",
+            requested_port,
+            fallback,
+            &error.to_string(),
+        )
+    })?;
+    if let Some(notice) = fallback_notice(
+        "アバター",
+        "avatar",
+        "AIVTUBER_LOCAL_AVATAR_PORT",
+        requested_port,
+        server.local_addr().port(),
+    ) {
+        eprintln!("{notice}");
+    }
     // Kept for the avatar choice (#362): it tells the server which model to
     // serve; the handle is not authority for anything else.
     let handle = server.handle();
@@ -159,6 +180,52 @@ pub(crate) fn build_local_avatar_output(
     // page through an authenticated panel call.
     *launch_url = Some(url);
     Ok(Box::new(output))
+}
+
+/// One operator-facing line when a busy port was replaced for this launch
+/// (#569). The setting itself is not rewritten.
+fn fallback_notice(
+    label_ja: &str,
+    label_en: &str,
+    env: &str,
+    requested: u16,
+    bound: u16,
+) -> Option<String> {
+    (requested != bound).then(|| {
+        format!(
+            "ポート通知: {label_ja}のポート {requested} は使用中のため、今回の起動は {bound} を使います（{env} は変更しません。表示されたURLを使ってください）。 / port notice: the {label_en} port {requested} is busy; using {bound} for this launch ({env} is unchanged; use the printed URL)."
+        )
+    })
+}
+
+/// A bind failure that still happens after (or without) the fallback: name
+/// the busy port and how to change it, Japanese first (#569). Other errors
+/// pass through unchanged.
+fn bind_failure(
+    label_ja: &str,
+    label_en: &str,
+    env: &str,
+    port: u16,
+    fallback: bool,
+    error: &str,
+) -> Box<dyn Error> {
+    if !error.contains("is in use") {
+        return error.to_owned().into();
+    }
+    let hint_ja = if fallback {
+        "近くの空きポートも見つかりませんでした。"
+    } else {
+        "AIVTUBER_PORT_FALLBACK=false のため自動で別のポートへ移りません。"
+    };
+    let hint_en = if fallback {
+        "no nearby free port was found either."
+    } else {
+        "AIVTUBER_PORT_FALLBACK=false, so the app does not move to another port."
+    };
+    format!(
+        "{label_ja}のポート {port} は使用中です。{hint_ja}そのポートを使っているアプリを閉じるか、local-profile.env の {env} を別の番号にしてください。 / the {label_en} port {port} is already in use; {hint_en} Close the program that holds it, or set {env} to another port in local-profile.env. ({error})"
+    )
+    .into()
 }
 
 fn valid_mesh_model_name(name: &str) -> bool {
@@ -474,6 +541,15 @@ pub(crate) fn start_panel(
         avatar_staging_dir,
     ) {
         Ok(service) => {
+            if let Some(notice) = fallback_notice(
+                "操作パネル",
+                "panel",
+                "AIVTUBER_PANEL_PORT",
+                settings.port,
+                service.local_port(),
+            ) {
+                eprintln!("{notice}");
+            }
             // Deliberate operator console output, like the avatar URL: it
             // carries the per-launch panel secret in the fragment. Do not
             // capture stderr into shared logs.
@@ -483,12 +559,86 @@ pub(crate) fn start_panel(
             );
             Ok(Some(service))
         }
-        Err(error) if settings.explicit => Err(format!("AIVTUBER_PANEL: {error}").into()),
+        Err(error) if settings.explicit => Err(format!(
+            "AIVTUBER_PANEL: {}",
+            bind_failure(
+                "操作パネル",
+                "panel",
+                "AIVTUBER_PANEL_PORT",
+                settings.port,
+                settings.port_fallback,
+                &error
+            )
+        )
+        .into()),
         Err(error) => {
             eprintln!(
-                "panel: not started ({error}); set AIVTUBER_PANEL_PORT or AIVTUBER_PANEL=false"
+                "panel: not started ({}); set AIVTUBER_PANEL_PORT or AIVTUBER_PANEL=false",
+                bind_failure(
+                    "操作パネル",
+                    "panel",
+                    "AIVTUBER_PANEL_PORT",
+                    settings.port,
+                    settings.port_fallback,
+                    &error
+                )
             );
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod port_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn a_moved_port_gets_one_bilingual_line_naming_both_ports() {
+        assert_eq!(fallback_notice("アバター", "avatar", "E", 8765, 8765), None);
+        let line = fallback_notice(
+            "アバター",
+            "avatar",
+            "AIVTUBER_LOCAL_AVATAR_PORT",
+            8765,
+            8770,
+        )
+        .expect("moved");
+        assert!(
+            line.starts_with("ポート通知: アバターのポート 8765 は使用中"),
+            "{line}"
+        );
+        assert!(
+            line.contains("8770") && line.contains("port notice"),
+            "{line}"
+        );
+        assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn a_busy_port_failure_is_japanese_first_and_says_how_to_change_it() {
+        for fallback in [true, false] {
+            let message = bind_failure(
+                "アバター",
+                "avatar",
+                "AIVTUBER_LOCAL_AVATAR_PORT",
+                8765,
+                fallback,
+                "local avatar bind: port 8765 is in use: busy",
+            )
+            .to_string();
+            assert!(
+                message.starts_with("アバターのポート 8765 は使用中です。"),
+                "{message}"
+            );
+            assert!(message.contains("AIVTUBER_LOCAL_AVATAR_PORT"), "{message}");
+            assert!(message.contains("is already in use"), "{message}");
+            assert_eq!(message.contains("AIVTUBER_PORT_FALLBACK=false"), !fallback);
+        }
+    }
+
+    #[test]
+    fn other_bind_failures_pass_through_unchanged() {
+        let message = bind_failure("パネル", "panel", "E", 1, true, "local panel bind: denied");
+        assert_eq!(message.to_string(), "local panel bind: denied");
     }
 }

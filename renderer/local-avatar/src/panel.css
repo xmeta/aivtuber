@@ -214,7 +214,9 @@ label.field select { color: var(--text); }
 
 /* Layout */
 .layout { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
-.side { display: grid; gap: var(--s4); align-content: start; }
+.side { display: grid; gap: var(--s4); align-content: start; grid-template-columns: minmax(0, 1fr); }
+/* A side card never widens the column: long unbreakable content (a nowrap memory chip) ellipsizes instead. */
+.side > * { min-width: 0; }
 .settings { display: grid; gap: var(--s3); align-content: start; }
 [hidden] { display: none !important; }
 

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,14 +52,33 @@ impl LocalAvatarServer {
     /// Binds 127.0.0.1 only and starts serving. There is deliberately no
     /// bind-address option: remote exposure is out of scope for this adapter.
     pub fn start(config: LocalAvatarConfig) -> Result<Self, EngineError> {
+        Self::start_with_fallback(config, false)
+    }
+
+    /// Like [`Self::start`]; with `fallback`, a busy port moves to a free
+    /// loopback port (#569). The bound port is in [`Self::local_addr`] and in
+    /// every URL this server hands out.
+    pub fn start_with_fallback(
+        config: LocalAvatarConfig,
+        fallback: bool,
+    ) -> Result<Self, EngineError> {
         let io_err = |what: &str, error: std::io::Error| {
             EngineError::new(
                 EngineErrorKind::Unavailable,
                 format!("local avatar {what}: {error}"),
             )
         };
-        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, config.port))
-            .map_err(|e| io_err("bind", e))?;
+        let listener = super::bind_loopback(config.port, fallback).map_err(|e| {
+            let busy = e.kind() == ErrorKind::AddrInUse;
+            io_err(
+                "bind",
+                if busy {
+                    std::io::Error::new(e.kind(), format!("port {} is in use: {e}", config.port))
+                } else {
+                    e
+                },
+            )
+        })?;
         listener
             .set_nonblocking(true)
             .map_err(|e| io_err("listener", e))?;

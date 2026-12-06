@@ -1436,18 +1436,20 @@ fn run() -> Result<(), Box<dyn Error>> {
                     aivtuber_adapters::log_verbosity::diagnostics_enabled(),
                     &[
                         metrics.audio_stop_unsupported,
+                        metrics.audio_stop_unconfirmed,
                         metrics.audio_stop_errors,
                         metrics.avatar_reset_errors,
                     ],
                 ) {
                     eprintln!(
-                        "speech_barge_in_metrics: confirmed={} stopped={} nothing_to_stop={} audio_faded={} audio_hard_stopped={} audio_stop_unsupported={} audio_stop_errors={} avatar_resets={} avatar_reset_errors={} max_decision_to_stop_micros={}",
+                        "speech_barge_in_metrics: confirmed={} stopped={} nothing_to_stop={} audio_faded={} audio_hard_stopped={} audio_stop_unsupported={} audio_stop_unconfirmed={} audio_stop_errors={} avatar_resets={} avatar_reset_errors={} max_decision_to_stop_micros={}",
                         metrics.confirmed,
                         metrics.stopped,
                         metrics.nothing_to_stop,
                         metrics.audio_faded,
                         metrics.audio_hard_stopped,
                         metrics.audio_stop_unsupported,
+                        metrics.audio_stop_unconfirmed,
                         metrics.audio_stop_errors,
                         metrics.avatar_resets,
                         metrics.avatar_reset_errors,

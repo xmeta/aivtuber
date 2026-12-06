@@ -91,6 +91,8 @@ pub struct BargeInMetrics {
     pub audio_hard_stopped: u64,
     /// The output has no stop: audio already started plays out.
     pub audio_stop_unsupported: u64,
+    /// An external player was stopped but its process tree was not confirmed gone (#570).
+    pub audio_stop_unconfirmed: u64,
     pub audio_stop_errors: u64,
     pub avatar_resets: u64,
     pub avatar_reset_errors: u64,
@@ -161,6 +163,7 @@ impl BargeIn {
             Some(AudioStopOutcome::Faded { .. }) => m.audio_faded += 1,
             Some(AudioStopOutcome::HardStopped) => m.audio_hard_stopped += 1,
             Some(AudioStopOutcome::Unsupported) => m.audio_stop_unsupported += 1,
+            Some(AudioStopOutcome::TreeUnconfirmed) => m.audio_stop_unconfirmed += 1,
             Some(AudioStopOutcome::NothingPlaying) | None => {}
         }
         if record.audio_error {

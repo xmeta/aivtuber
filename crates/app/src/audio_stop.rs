@@ -49,6 +49,7 @@ impl AudioStopReport {
             Self::Outcome(AudioStopOutcome::Faded { fade_ms }) => format!("faded_{fade_ms}ms"),
             Self::Outcome(AudioStopOutcome::HardStopped) => "hard_stopped".to_owned(),
             Self::Outcome(AudioStopOutcome::Unsupported) => "unsupported".to_owned(),
+            Self::Outcome(AudioStopOutcome::TreeUnconfirmed) => "tree_unconfirmed".to_owned(),
             Self::Failed(_) => "failed".to_owned(),
             Self::Unconfirmed => "unconfirmed".to_owned(),
         }

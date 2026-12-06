@@ -37,7 +37,93 @@ export interface PanelState {
     thinking_usage?: ThinkingUsageState | null;
   };
   replies: { seq: number; event_id: string; text: string }[];
+  /** Final microphone transcripts (#571); absent from an older host. */
+  voice_turns?: VoiceTurnRecord[];
+  /** How panel lines ended without a reply (#572); absent from an older host. */
+  chat_ends?: ChatEndRecord[];
   avatar_url: string | null;
+}
+
+export type VoiceTurnStatus = "heard" | "refused" | "failed" | "too_long" | "echo" | "expired" | "overflow" | "discarded";
+
+export interface VoiceTurnRecord {
+  seq: number;
+  /** The event id replies are recorded under; null when it never became an event. */
+  event_id: string | null;
+  text: string;
+  status: VoiceTurnStatus;
+}
+
+/** Turns the host keeps (`VOICE_TURN_CAPACITY`); the page accepts no more. */
+export const MAX_VOICE_TURNS = 16;
+
+const VOICE_STATUS_TEXT: Record<VoiceTurnStatus, string> = {
+  heard: "返答を待っています…",
+  refused: "受け付けられませんでした(入力の制限)",
+  failed: "処理に失敗しました",
+  too_long: "長すぎるため無視しました",
+  echo: "アバターの声の回り込みとして無視しました",
+  expired: "返答できる間がなく、見送りました",
+  overflow: "新しい発話が続いたため、見送りました",
+  discarded: "音声入力をオフにしたため破棄しました",
+};
+
+/** Voice turns, only those with the documented shape (host text: shown with textContent only). */
+export function parseVoiceTurns(value: unknown): VoiceTurnRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: VoiceTurnRecord[] = [];
+  for (const raw of value.slice(-MAX_VOICE_TURNS)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const v = raw as Record<string, unknown>;
+    if (typeof v.seq !== "number" || typeof v.text !== "string" || typeof v.status !== "string") continue;
+    if (!Object.hasOwn(VOICE_STATUS_TEXT, v.status)) continue;
+    if (v.event_id !== null && typeof v.event_id !== "string") continue;
+    out.push({ seq: v.seq, event_id: v.event_id, text: v.text.slice(0, 401), status: v.status as VoiceTurnStatus });
+  }
+  return out;
+}
+
+export type ChatEndReason = "busy" | "superseded" | "not_selected" | "rate_limited" | "crowd" | "failed" | "cancelled" | "erased" | "shutdown";
+
+export interface ChatEndRecord {
+  event_id: string;
+  reason: ChatEndReason;
+}
+
+/** Entries the host keeps (`PANEL_LINE_END_CAPACITY`); the page accepts no more. */
+export const MAX_CHAT_ENDS = 32;
+
+const CHAT_END_TEXT: Record<ChatEndReason, string> = {
+  busy: "返答を見送りました(混雑)",
+  superseded: "返答を見送りました(新しいコメントに置き換わりました)",
+  not_selected: "返答を見送りました(他のコメントを優先しました)",
+  rate_limited: "返答を見送りました(短時間に続いたため)",
+  crowd: "返答を見送りました(みんなへの反応にまとめました)",
+  failed: "返答できませんでした",
+  cancelled: "停止操作のため返答を見送りました",
+  erased: "削除されたため返答を見送りました",
+  shutdown: "終了のため返答できませんでした",
+};
+
+/** Panel-line endings, only those with the documented shape. */
+export function parseChatEnds(value: unknown): ChatEndRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: ChatEndRecord[] = [];
+  for (const raw of value.slice(-MAX_CHAT_ENDS)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const v = raw as Record<string, unknown>;
+    if (typeof v.event_id !== "string" || typeof v.reason !== "string") continue;
+    if (!Object.hasOwn(CHAT_END_TEXT, v.reason)) continue;
+    out.push({ event_id: v.event_id, reason: v.reason as ChatEndReason });
+  }
+  return out;
+}
+
+/** The final status note of a panel line that ended without a reply, if any. */
+export function chatEndNote(state: PanelState | null, id: string | null): string | null {
+  if (state === null || id === null) return null;
+  const end = (state.chat_ends ?? []).find((e) => e.event_id === id);
+  return end === undefined ? null : CHAT_END_TEXT[end.reason];
 }
 
 export interface ModelOption {
@@ -270,6 +356,8 @@ export function parseState(value: unknown): PanelState | null {
   const sessionLog = parseSessionLogState(v.status.session_log);
   return {
     ...(v as PanelState),
+    voice_turns: parseVoiceTurns(v.voice_turns),
+    chat_ends: parseChatEnds(v.chat_ends),
     status: {
       ...v.status,
       speaking: typeof v.status.speaking === "boolean" ? v.status.speaking : undefined,
@@ -339,6 +427,27 @@ export interface ChatEntry {
   sentAt: number;
   /** Pending until the runtime answers, then the admission result. */
   note: string;
+  /** Heard through the microphone (#571), not typed in the panel. */
+  voice?: boolean;
+}
+
+/**
+ * The microphone turns as conversation entries, the same shape as typed
+ * lines, so one renderer shows both. `sentAt` is the page's first-seen time
+ * of the turn (display only, like a reply's).
+ */
+export function voiceEntries(state: PanelState | null, sentAt: (seq: number) => number): ChatEntry[] {
+  if (state === null) return [];
+  return (state.voice_turns ?? []).map((t) => ({ id: t.event_id, text: t.text, sentAt: sentAt(t.seq), note: VOICE_STATUS_TEXT[t.status], voice: true }));
+}
+
+/** Typed and voice entries in time order (stable), bounded like the chat log. */
+export function conversation(chat: ChatEntry[], voice: ChatEntry[]): ChatEntry[] {
+  const all = [...chat, ...voice]
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => a.entry.sentAt - b.entry.sentAt || a.index - b.index)
+    .map(({ entry }) => entry);
+  return all.length > MAX_CHAT_LOG ? all.slice(all.length - MAX_CHAT_LOG) : all;
 }
 
 /** Adds an entry, keeping only the newest `MAX_CHAT_LOG`. */
@@ -378,14 +487,15 @@ export function formatClock(ms: number): string {
 }
 
 /** Speaker label and time shown above a bubble. */
-export function bubbleMeta(who: "operator" | "ai", ms: number): { label: string; time: string } {
-  return { label: who === "operator" ? "オペレーター" : "AI", time: formatClock(ms) };
+export function bubbleMeta(who: "operator" | "voice" | "ai", ms: number): { label: string; time: string } {
+  return { label: who === "operator" ? "オペレーター" : who === "voice" ? "🎤 音声入力" : "AI", time: formatClock(ms) };
 }
 
 /** Replies that answer something other than a panel line (stdin, speech...). */
 export function otherReplies(state: PanelState | null): { seq: number; text: string }[] {
   if (state === null) return [];
-  return state.replies.filter((r) => !r.event_id.startsWith("panel-chat-")).map(({ seq, text }) => ({ seq, text }));
+  const voiceIds = new Set((state.voice_turns ?? []).map((t) => t.event_id));
+  return state.replies.filter((r) => !r.event_id.startsWith("panel-chat-") && !voiceIds.has(r.event_id)).map(({ seq, text }) => ({ seq, text }));
 }
 
 /** Text to send, or an explanation of why it cannot be sent. */

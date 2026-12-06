@@ -40,6 +40,7 @@ name = "aivtuber-adapters"
 version = "0.1.11"
 dependencies = [
  "aivtuber-domain",
+ "aivtuber-proctree",
  "aivtuber-scheduler",
  "base64 0.23.1",
  "cpal",
@@ -131,6 +132,14 @@ dependencies = [
  "aivtuber-telemetry",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aivtuber-proctree"
+version = "0.1.11"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

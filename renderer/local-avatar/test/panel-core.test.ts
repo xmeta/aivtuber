@@ -131,6 +131,13 @@ import {
   VOICE_INPUT_EXPLANATION,
   MAX_VOICE_INPUT_REASON_CHARS,
   voiceView,
+  conversation,
+  voiceEntries,
+  parseVoiceTurns,
+  MAX_VOICE_TURNS,
+  chatEndNote,
+  parseChatEnds,
+  MAX_CHAT_ENDS,
 } from "../src/panel-core";
 
 const TOKEN = "ab".repeat(32);
@@ -175,6 +182,77 @@ describe("parseState", () => {
     expect(parseState(null)).toBeNull();
     expect(parseState("{}")).toBeNull();
     expect(state({ status: { muted: "yes" } })).toBeNull();
+  });
+});
+
+describe("voice turns (#571)", () => {
+  const turn = (seq: number, event_id: string | null, text: string, status = "heard") => ({ seq, event_id, text, status });
+
+  test("a heard turn is a voice entry with its reply attached by event id", () => {
+    const s = state({
+      voice_turns: [turn(1, "evt-speech-1", "おはよう")],
+      replies: [{ seq: 5, event_id: "evt-speech-1", text: "おはようございます" }, { seq: 6, event_id: "stdin-1", text: "other" }],
+    })!;
+    const [entry] = voiceEntries(s, () => 100);
+    expect(entry).toMatchObject({ id: "evt-speech-1", text: "おはよう", voice: true, sentAt: 100, note: "返答を待っています…" });
+    expect(repliesFor(s, entry.id)).toEqual(["おはようございます"]);
+    // The voice reply is not listed again as an unrelated reply.
+    expect(otherReplies(s)).toEqual([{ seq: 6, text: "other" }]);
+    expect(bubbleMeta("voice", 0).label).toContain("🎤");
+  });
+
+  test("a dropped or refused turn carries a short status", () => {
+    const s = state({ voice_turns: [turn(1, null, "x", "echo"), turn(2, "evt-speech-2", "y", "refused"), turn(3, null, "z", "overflow")] })!;
+    const notes = voiceEntries(s, () => 0).map((e) => e.note);
+    expect(new Set(notes).size).toBe(3);
+    for (const note of notes) expect(note.length).toBeGreaterThan(0);
+    expect(notes[0]).not.toBe("返答を待っています…");
+  });
+
+  test("typed and voice entries interleave by time and stay bounded", () => {
+    const typed = [{ id: "panel-chat-1", text: "a", sentAt: 10, note: "" }, { id: "panel-chat-2", text: "c", sentAt: 30, note: "" }];
+    const voice = [{ id: "evt-speech-1", text: "b", sentAt: 20, note: "", voice: true }];
+    expect(conversation(typed, voice).map((e) => e.text)).toEqual(["a", "b", "c"]);
+    const many = Array.from({ length: MAX_CHAT_LOG + 5 }, (_, i) => ({ id: null, text: String(i), sentAt: i, note: "", voice: true }));
+    expect(conversation([], many)).toHaveLength(MAX_CHAT_LOG);
+  });
+
+  test("an older host without voice turns, or malformed records, are tolerated", () => {
+    expect(state()!.voice_turns).toEqual([]);
+    expect(voiceEntries(null, () => 0)).toEqual([]);
+    const parsed = parseVoiceTurns([turn(1, "e", "ok"), { seq: "1" }, turn(2, "e", "x", "bogus"), turn(3, 5 as unknown as string, "x"), null]);
+    expect(parsed.map((t) => t.text)).toEqual(["ok"]);
+    const flood = parseVoiceTurns(Array.from({ length: 100 }, (_, i) => turn(i, null, "t")));
+    expect(flood).toHaveLength(MAX_VOICE_TURNS);
+    expect(parseVoiceTurns([turn(1, null, "あ".repeat(900))])[0].text.length).toBe(401);
+  });
+});
+
+describe("panel line endings (#572)", () => {
+  const end = (event_id: string, reason: string) => ({ event_id, reason });
+
+  test("a line the burst lane ended shows a short final status instead of waiting", () => {
+    const s = state({ chat_ends: [end("panel-chat-2", "busy"), end("panel-chat-3", "not_selected")] })!;
+    expect(chatEndNote(s, "panel-chat-2")).toBe("返答を見送りました(混雑)");
+    expect(chatEndNote(s, "panel-chat-3")).toContain("見送りました");
+    expect(chatEndNote(s, "panel-chat-3")).not.toBe(chatEndNote(s, "panel-chat-2"));
+  });
+
+  test("a line with no ending, an unknown id or an older host keeps its pending note", () => {
+    expect(chatEndNote(state()!, "panel-chat-1")).toBeNull();
+    expect(chatEndNote(state({ chat_ends: [end("panel-chat-2", "busy")] })!, "panel-chat-9")).toBeNull();
+    expect(chatEndNote(state({ chat_ends: [end("panel-chat-2", "busy")] })!, null)).toBeNull();
+    expect(chatEndNote(null, "panel-chat-2")).toBeNull();
+  });
+
+  test("malformed or unknown records are dropped and the list stays bounded", () => {
+    const parsed = parseChatEnds([end("a", "superseded"), end("b", "bogus"), { event_id: 5, reason: "busy" }, null, "x"]);
+    expect(parsed).toEqual([end("a", "superseded")]);
+    expect(parseChatEnds("nope")).toEqual([]);
+    expect(parseChatEnds(Array.from({ length: 100 }, (_, i) => end(`panel-chat-${i}`, "busy")))).toHaveLength(MAX_CHAT_ENDS);
+    for (const reason of ["busy", "superseded", "not_selected", "rate_limited", "crowd", "failed", "cancelled", "erased", "shutdown"]) {
+      expect(chatEndNote(state({ chat_ends: [end("x", reason)] })!, "x")).toBeTruthy();
+    }
   });
 });
 

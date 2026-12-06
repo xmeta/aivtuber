@@ -61,6 +61,7 @@ mod tool_execution;
 pub mod topics;
 mod tts_sidecar;
 mod voice_control;
+mod voice_turns;
 mod voicevox_bridge;
 
 pub use affect_judge::{
@@ -78,7 +79,7 @@ pub use budget::*;
 pub use chat_burst::{
     ChatBurstConfig, ChatBurstConfigError, ChatBurstMetrics, ChatBurstRecord, ChatOutcome,
     DeferredReplyReport, MAX_AUDIENCE_SIGNALS, MAX_CHAT_BURST_RECORDS, MAX_DEFERRED_REPORTS,
-    MAX_REPLY_TTL_MS,
+    MAX_REPLY_TTL_MS, PANEL_LINE_END_CAPACITY, PanelLineEnd, PanelLineEndReason,
 };
 pub use chat_ingress::{
     CHAT_RECORDS_PER_TICK, CHAT_SETTINGS_VAR, ChatIngressController, ChatIngressEnvironment,
@@ -114,7 +115,7 @@ pub use outputs::*;
 pub use pack_readiness::{PackReadiness, audit as audit_pack_readiness};
 pub use panel::{
     PANEL_CHAT_SOURCE, PANEL_STATE_SCHEMA, PanelService, PanelSettings, chat_envelope,
-    panel_settings,
+    panel_settings, port_fallback_setting,
 };
 pub use perception_service::*;
 pub use phrase_benchmark::*;
@@ -166,6 +167,9 @@ pub use voice_control::{
     AIVIS_KEY_FILE_VAR, PreviewSlot, PreviewThinking, VOICE_SETTINGS_VAR, VoiceController,
     VoiceEnvironment, VoiceKeyStatus, VoicePaths, VoiceStatus, is_valid_key, read_key_file,
     read_voice_settings,
+};
+pub use voice_turns::{
+    VOICE_TURN_CAPACITY, VOICE_TURN_MAX_CHARS, VoiceTurn, VoiceTurnStatus, VoiceTurns,
 };
 pub use voicevox_bridge::*;
 
@@ -1293,6 +1297,8 @@ where
     chat_burst: Option<chat_burst::ChatBurstLane>,
     /// #79: public-chat comments the audience guard kept from a spoken reply.
     guarded_declined: u64,
+    /// #567: command-shaped public chat declined from spoken replies.
+    command_shaped_declined: u64,
     /// The bounded idle initiative (#87 S1); `None` (default) composes nothing
     /// and the performer stays silent when nobody writes.
     initiative: Option<initiative::InitiativeDirector>,
@@ -1329,6 +1335,8 @@ where
     early_audio: Vec<AudioPlaybackCommand>,
     /// Text of the audio the output accepted, for the local panel (#335).
     recent_replies: RecentReplies,
+    /// Final microphone transcripts, for the local panel only (#571).
+    voice_turns: VoiceTurns,
     /// Text-free repeated-phrase measurement and initiative refusal (#89).
     repeat_guard: repeat_guard::RepeatGuard,
     max_dispatch_lateness_ms: u64,
@@ -1401,6 +1409,7 @@ where
             speech_input: None,
             chat_burst: None,
             guarded_declined: 0,
+            command_shaped_declined: 0,
             initiative: None,
             session_log: None,
             recent_turns: None,
@@ -1419,6 +1428,7 @@ where
             face_settle: None,
             early_audio: Vec::new(),
             recent_replies: RecentReplies::default(),
+            voice_turns: VoiceTurns::default(),
             repeat_guard: repeat_guard::RepeatGuard::random(),
             max_dispatch_lateness_ms,
             interaction_deadlines: InteractionDeadlinePolicy::default(),
@@ -2717,6 +2727,9 @@ where
         }
         if let Some(floor) = self.speech_floor.as_mut() {
             floor.clear();
+            for (text, why) in floor.take_dropped() {
+                self.voice_turns.record(None, &text, why);
+            }
         }
         self.speech_feed_heartbeat_ms = None;
         if let Some(barge_in) = self.speech_barge_in.as_mut() {
@@ -3058,12 +3071,17 @@ where
         if half_duplex {
             let before = finals.len();
             let playback = &self.speech_playback;
+            let voice_turns = &mut self.voice_turns;
             finals.retain(|spoken| {
-                !playback.covers(
+                let echo = playback.covers(
                     spoken
                         .observed_at_ms
                         .saturating_sub(spoken.covered_audio_ms),
-                )
+                );
+                if echo {
+                    voice_turns.record(None, &spoken.text, VoiceTurnStatus::Echo);
+                }
+                !echo
             });
             self.speech_playback.count_dropped(before - finals.len());
         }
@@ -3096,17 +3114,23 @@ where
                     reply_inbox,
                 }
             });
+            for (text, why) in floor.take_dropped() {
+                self.voice_turns.record(None, &text, why);
+            }
         }
-        let events: Vec<(EventEnvelope, u64)> = finals
-            .iter()
-            .filter_map(|spoken| {
-                conversation
-                    .envelope_for(spoken)
-                    .map(|event| (event, spoken.observed_at_ms))
-            })
-            .collect();
+        let mut events: Vec<(EventEnvelope, u64, String)> = Vec::with_capacity(finals.len());
+        for spoken in &finals {
+            match conversation.envelope_for(spoken) {
+                Some(event) => events.push((event, spoken.observed_at_ms, spoken.text.clone())),
+                None if spoken.text.chars().count() > conversation.config().max_text_chars => {
+                    self.voice_turns
+                        .record(None, &spoken.text, VoiceTurnStatus::TooLong);
+                }
+                None => {}
+            }
+        }
         let mut reports = Vec::with_capacity(events.len());
-        for (index, (event, observed_at_ms)) in events.into_iter().enumerate() {
+        for (index, (event, observed_at_ms, text)) in events.into_iter().enumerate() {
             let route_started = Instant::now();
             let result = serde_json::to_vec(&event)
                 .map_err(|error| AppError::Routing(error.to_string()))
@@ -3115,13 +3139,22 @@ where
                 });
             if let Some(conversation) = self.speech_conversation.as_mut() {
                 let metrics = conversation.metrics_mut();
-                match &result {
+                let status = match &result {
                     Ok(outcome) if outcome.admission == ContentAdmitDecision::Queued => {
                         metrics.admitted += 1;
+                        VoiceTurnStatus::Heard
                     }
-                    Ok(_) => metrics.dropped_by_runtime += 1,
-                    Err(_) => metrics.route_errors += 1,
-                }
+                    Ok(_) => {
+                        metrics.dropped_by_runtime += 1;
+                        VoiceTurnStatus::Refused
+                    }
+                    Err(_) => {
+                        metrics.route_errors += 1;
+                        VoiceTurnStatus::Failed
+                    }
+                };
+                self.voice_turns
+                    .record(Some(&event.event_id), &text, status);
             }
             reports.push(SpokenFinalReport {
                 event,
@@ -3594,6 +3627,29 @@ where
                 memory_erasure: None,
             });
         }
+        // #567: public chat shaped like an operator command ("/stop", the
+        // instruction-override probe) is never answered aloud, burst or not.
+        // Any generated reply ("understood", a goodbye) reads to viewers as the
+        // stream obeying a viewer command, while nothing is stopped: command
+        // text is data and the authenticated operator path is unaffected.
+        // Declining is policy in code, not a model instruction, and it is not
+        // deletion: the session log still records the line.
+        let command_shaped = event.kind == aivtuber_domain::EventKind::ChatMessage
+            && event.source_class == aivtuber_domain::SourceClass::PublicChat
+            && event
+                .payload
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(aivtuber_reflex::is_command_shaped);
+        if command_shaped {
+            self.session_log_input(&event, at_ms);
+            self.command_shaped_declined += 1;
+            return Ok(ContentProcessOutcome {
+                admission,
+                playback: None,
+                memory_erasure: None,
+            });
+        }
         // #463: opt-in session log; a no-op unless the operator turned it on.
         self.session_log_input(&event, at_ms);
         if self.chat_burst.is_some() {
@@ -3649,6 +3705,11 @@ where
             self.record_handled_event(&event_id, &handled, at_ms);
         }
         Ok(handled.playback)
+    }
+
+    /// Command-shaped public chat declined from spoken replies (#567).
+    pub fn command_shaped_declined(&self) -> u64 {
+        self.command_shaped_declined
     }
 
     /// Comments declined from spoken replies by the audience guard (#79).
@@ -3716,6 +3777,15 @@ where
         self.chat_burst
             .as_ref()
             .map(chat_burst::ChatBurstLane::metrics)
+    }
+
+    /// How panel chat lines ended without a reply, oldest first (#572).
+    /// Display only; empty unless the chat-burst lane is composed.
+    pub fn panel_line_ends(&self) -> Vec<&PanelLineEnd> {
+        self.chat_burst
+            .as_ref()
+            .map(|lane| lane.panel_line_ends().collect())
+            .unwrap_or_default()
     }
 
     /// Remove and return up to `max` terminal records (event id, logical
@@ -6099,6 +6169,11 @@ where
             Some(text.chars().take(initiative::TEXT_MAX_CHARS).collect());
         self.session_log_repeat_refusal(&event.event_id, verdict, (origin, age_ms, shown), now_ms);
         true
+    }
+
+    /// The last few final microphone transcripts (newest last), display only.
+    pub fn voice_turns(&self) -> &VoiceTurns {
+        &self.voice_turns
     }
 
     /// The last few replies the performer spoke (newest last).
