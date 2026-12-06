@@ -135,12 +135,45 @@ The `local-topics.txt` list holds `24` entries. The initiative rotates through t
 * Chat-path latency did not improve. Direct and deferred latency stayed noisier than `a1` on a loaded host. The crowd route (`n=1`) was faster than in `a2`, which is not a finding at `n=1` with different host load.
 * Chat exact repeats were `3` (rate `0.035`), the highest of the three runs; with `86` phrases this is not distinguishable from noise and is referred to the #59 review.
 
-== Release-gate checkpoint (2026-12-06, #489)
+== Release-gate AAR (2026-12-06, #489)
 
 *Decision:* `NO-GO / incomplete`. The expected outcome is a representative hour that meets the applicable SLOs, with human quality evidence and observed operator controls. This checkpoint combines the published Track A/C evidence and subsequent owner observations from separate runs.
 
 * *Track B.* The first Windows run (`6f24a886`) observed OBS and half-duplex microphone behavior and found that audio continued during stop and mute. A Chocolatey launcher shim left the actual player running. The owner rechecked a checksum-verified Windows archive at `af020955` after #574 and observed stop and mute cutting active speech, no overlap when a reply followed the second stop, and clean shutdown. Real platform chat did not enter either observation. Panel-chat bursts exercise operator input. Startup overlap when the avatar connected late was reported separately, and the process-audio serialization fix (#576) is on `main`. The reported owner recheck predates that fix. https://github.com/xmeta/aivtuber/issues/489#issuecomment-7392877460[Initial owner observations], https://github.com/xmeta/aivtuber/issues/489#issuecomment-7396098214[operator-control recheck], https://github.com/xmeta/aivtuber/pull/576[startup overlap fix].
-* *Human quality (#59).* The owner rated all `319` review items for `eval-a1`, which ran without topics. Semantic repetition drew `8/102` bad ratings, including six consecutive idle initiatives, and earlier-turn recall probes drew `2/16` bad ratings. The review also exposed misleading responses to command-shaped public chat, addressed in #568. The topics-enabled `eval-a3` hour still needs a human review of groundedness, semantic repetition, and quiet-window variety. https://github.com/xmeta/aivtuber/issues/59#issuecomment-7391142272[Owner review counts], https://github.com/xmeta/aivtuber/pull/568[public-chat response fix].
+* *Human quality (#59).* The owner rated all `319` review items for `eval-a1`, which ran without topics. Semantic repetition drew `8/102` bad ratings, including six consecutive idle initiatives, and earlier-turn recall probes drew `2/16` bad ratings. The review also exposed misleading responses to command-shaped public chat, addressed in #568. The recorded evidence for the topics-enabled `eval-a3b` hour still lacks human ratings for groundedness, semantic repetition, and quiet-window variety. https://github.com/xmeta/aivtuber/issues/59#issuecomment-7391142272[Owner review counts], https://github.com/xmeta/aivtuber/pull/568[public-chat response fix].
 * *Track C / #71.* The five checked-in targets are calibrated for the matching replay series. The live audio, avatar and platform measurements and their eligible sample counts remain outstanding. https://github.com/xmeta/aivtuber/issues/71[#71], link:2026-11-26-v0.3-track-a-c-evidence.adoc[Track A/C evidence].
 
-The next decision depends on owner-observed read-only platform chat and a late-avatar-connection recheck on a build containing #576, human quality review of the retained `eval-a3` log, and comparable measurements that meet the required #71 sample floors. The crowd dispatch and deferred latency findings remain provisional until comparable data distinguish route wait from host contention and playback or generation delay. https://github.com/xmeta/aivtuber/issues/489[#489], https://github.com/xmeta/aivtuber/issues/79[#79].
+=== Evidence and decision limits
+
+[cols="1,2,2",options="header"]
+|===
+|Gate evidence |Observed |Decision limit
+
+|First audio
+|Running `node scripts/watchable-hour-feed.mjs --manifest eval-a1` reproduced the manifest SHA-256 above. Running `aivtuberctl log summary <local-session-log>` reproduced 51 logical first-phrase samples, including direct `n=43` (p50/p95 `1577/2140 ms`) and deferred `n=7` (`8565/9557 ms`). `eval-a3b` reported 54 logical samples on a memory-pressured host.
+|The covered endpoint is the recorded phrase. Physical onset timing and a comparable live series remain unavailable. The first-audio and first-visible SLOs each have a floor of 15 eligible events. Calibration needs at least two distinct compatible active-plane runs with the pooled floor met for each indicator.
+
+|Unintended silence and repetition
+|Three quiet windows in `eval-a3b` showed maximum first-phrase gaps of `60.7 / 61.7 / 62.3 s`. Within the hour, 53 of 53 initiatives voiced. The 107 initiative phrases had zero exact or near repeats.
+|Speech presence in #71 counts admitted, non-cancelled events (floor 15). Quiet-window gaps and human semantic repetition need their own agreed denominators and acceptance boundaries. The wrong-reuse SLO consumes explicit wrong-reuse labels (floor 1), which the general quality ratings do not supply. The a1/a2 topic configuration differs from a3b.
+
+|#80 conversational grounding
+|The earlier S1 short comparison found truthful recall in B4/B5 where A4/A5 fabricated context. The owner rated 10 of 16 a1 recall probes OK, 4 questionable and 2 bad. Weak earlier-turn and cross-viewer grounding remains. https://github.com/xmeta/aivtuber/pull/482[S1 short comparison].
+|Reuse the existing probes on the topics-enabled series, including missing/expired antecedents, ambiguity and topic change. Confirm the public-chat trust and durable-write guardrails independently of response quality. #80 remains design-ready for the residual scope.
+
+|#79 burst selection
+|In the B6/A6 short comparison, 2 of 3 crowd routes voiced with the modes on and the third met the cooldown rule. The hour series accounted for all 64 synthetic chats in each run. One crowd route per hour produced route-to-first-phrase times of `4736 / 7571 / 2563 ms`, with `3175 / 6019 / 1005 ms` from route to dispatch. https://github.com/xmeta/aivtuber/pull/485[Short burst comparison].
+|One crowd route per hour and differing host load leave the queue-wait hypothesis provisional. The timings describe recorded output. Retain terminal dispositions, distinguish crowd routes from voiced carriers, and measure visible acknowledgement during the operator run.
+
+|Hard guardrails
+|Owner-observed stop/mute failed on the original build and passed after #574. The late-avatar observation preceded #576. The synthetic hours reconciled their recorded chat dispositions. Their resource samples showed no sustained growth in the app working set.
+|The candidate still needs the applicable stop/mute, stale dispatch, privileged-action and retention checks. Zero violations are required wherever the guardrail is exercised. Missing observation leaves the gate incomplete.
+|===
+
+The `slo-report` input is a `BenchmarkReport`. Track A conversation JSONL and aggregate percentiles do not carry the per-event SLO outcomes. The Track C targets cover first audio, first visible, speech presence, deadline adherence and generative-budget admission at `40` eligible events per indicator in their replay series. Fallback delivery had no eligible provider failures in that series. Apply the existing #71 series and sample checks to candidate evidence before scoring any applicable target. https://github.com/xmeta/aivtuber/issues/71[#71], link:../operational-slo.adoc[Operational SLOs].
+
+=== Next measured constraint
+
+Keep the shipped policies pending comparable evidence. On a recorded candidate build with the same workload, topics, model, voice, adapters and cache state, repeat hour measurements on a stable host. Preserve event-level denominators and separate route wait from dispatch-to-output time before assigning the deferred/crowd tail to #79. Record the quiet-window and repeat outcome alongside the #59 human review. Exercise bounded fault cases separately from the normal series.
+
+Revisit #489 after the owner records read-only platform chat and the late-avatar-connection recheck on a build containing #576, supplies the `eval-a3b` quality results, and the compatible live evidence reaches the applicable #71 requirements. A guardrail violation or a missing mandatory result retains the NO-GO decision. https://github.com/xmeta/aivtuber/issues/489[#489], https://github.com/xmeta/aivtuber/issues/79[#79], https://github.com/xmeta/aivtuber/issues/80[#80].
