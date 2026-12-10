@@ -757,7 +757,7 @@ pub fn input_text(kind: InitiativeKind) -> &'static str {
             "（視聴者に向けて、自分から短い質問をひとつ投げかけてください。）"
         }
         InitiativeKind::IdleObservation => {
-            "（いまの様子について、自分から一言つぶやいてください。）"
+            "（話題について、自分から一言つぶやいてください。話題がなければ、自分の身近な軽い話をしてください。）"
         }
         InitiativeKind::RevisitTopic => {
             "（さっき話したことをひとつ取り上げて、自分から話を続けてください。）"
