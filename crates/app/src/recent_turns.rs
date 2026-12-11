@@ -18,7 +18,9 @@
 use std::collections::VecDeque;
 
 use aivtuber_adapters::RECENT_TURNS_LABEL;
-use aivtuber_domain::{PrivacyClass, ThinkingContent, ThinkingContextSource, TrustLevel};
+use aivtuber_domain::{
+    PrivacyClass, ThinkingContent, ThinkingContextSource, ThinkingRequest, TrustLevel,
+};
 use aivtuber_scheduler::PhraseLink;
 
 use super::*;
@@ -200,13 +202,19 @@ where
         let Some(turns) = self.recent_turns.as_mut() else {
             return;
         };
-        generation
-            .thinking
-            .curated_context
-            .push(turns.thinking_content(now_ms));
-        if generation.thinking.validate().is_err() {
-            generation.thinking.curated_context.pop();
-        }
+        attach_ring(turns, &mut generation.thinking, now_ms);
+    }
+}
+
+/// Appends the ring to a chat reply's request, keeping the request as routed
+/// when it no longer validates. The one place this is done: the app and the
+/// offline recall-probe harness (#80 S3) both call it.
+pub(crate) fn attach_ring(turns: &mut RecentTurns, thinking: &mut ThinkingRequest, now_ms: u64) {
+    thinking
+        .curated_context
+        .push(turns.thinking_content(now_ms));
+    if thinking.validate().is_err() {
+        thinking.curated_context.pop();
     }
 }
 

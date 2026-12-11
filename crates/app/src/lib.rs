@@ -32,6 +32,7 @@ mod phrase_commit;
 mod profile;
 mod raw_ingress;
 pub mod ready_guide;
+pub mod recall_probe;
 mod recent_replies;
 pub mod recent_turns;
 pub mod repeat_guard;
@@ -4435,14 +4436,7 @@ where
         let PlaybackRoute::Generate(generation) = route else {
             return;
         };
-        let thinking = &mut generation.thinking;
-        thinking.curated_context.insert(0, sheet.thinking_content());
-        if thinking.validate().is_err() {
-            // The reserved room should make this unreachable (the input is at
-            // most one item and the sheet at most 3,000 bytes). If it ever
-            // happens, drop memory, never the sheet.
-            thinking.curated_context.truncate(1);
-        }
+        persona::attach_sheet(sheet, &mut generation.thinking);
     }
 
     /// Add the crowd summary to a generation route (#79 S2). The summary is

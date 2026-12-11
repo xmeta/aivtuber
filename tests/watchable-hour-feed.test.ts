@@ -46,3 +46,18 @@ test("invalid run identities are refused", () => {
     expect(() => manifest(id)).toThrow();
   }
 });
+
+test("recall-probe annotations name real feed rows with the same text", () => {
+  const annotations = JSON.parse(readFileSync(new URL("../examples/recall-probes/watchable-hour-chat-v1.json", import.meta.url), "utf8"));
+  expect(annotations.dataset).toBe(DATASET);
+  const events = manifest("test-a").events;
+  expect(annotations.probes).toHaveLength(16);
+  const seen = new Set();
+  for (const probe of annotations.probes) {
+    const row = events[probe.sequence - 1];
+    expect(row.envelope.sequence).toBe(probe.sequence);
+    expect(row.envelope.payload.text).toBe(probe.text);
+    expect(seen.has(probe.probe_id)).toBe(false);
+    seen.add(probe.probe_id);
+  }
+});
