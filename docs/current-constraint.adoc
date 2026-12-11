@@ -7,9 +7,9 @@ It does not replace link:roadmap.adoc[the strategic roadmap], milestone ordering
 
 == 1. Current status
 
-Status:: Provisional (Track A 60-minute synthetic run + Track C SLO calibration completed; Track B operator/OBS/active-stop and #59 human quality review still pending): `#79` crowd-route dispatch wait (`3.18 s` `route_to_dispatch`) and single-worker `deferred` tail latency (`8.57 s` p50).
-As of:: 2026-11-26 (v0.2 closed; v0.3 active).
-Owning issues:: #489 (v0.3 release gate); #79 (residual crowd routing coverage and `route_to_dispatch` wait); #80 (S1 shipped, pending human recall-probe review on the Track A log; S2 parked). Evidence: link:live-runs/2026-11-22-v0.2-gate.adoc[v0.2 run record], link:live-runs/2026-11-26-v0.3-track-a-c-evidence.adoc[v0.3 Track A & C evidence], https://github.com/xmeta/aivtuber/pull/482[#482], https://github.com/xmeta/aivtuber/pull/485[#485], https://github.com/xmeta/aivtuber/pull/538[#538].
+Status:: Provisional, with `NO-GO / incomplete` for #489. In the original Track A run, the measured candidate constraints were #79 crowd-route dispatch wait (`3.18 s` `route_to_dispatch`, one route) and single-worker deferred latency (`8.57 s` p50, seven turns). The Track B operator-control recheck passed. Real platform chat, human review of the topics-enabled hour, and applicable live SLO evidence remain outstanding.
+As of:: 2026-12-06 (v0.2 closed; v0.3 active).
+Owning issues:: #489 (v0.3 release gate); #79 (residual crowd routing coverage and `route_to_dispatch` wait); #80 (S1 shipped; owner review found earlier-turn recall weaknesses, with S2 open for design). Evidence: link:live-runs/2026-11-22-v0.2-gate.adoc[v0.2 run record], link:live-runs/2026-11-26-v0.3-track-a-c-evidence.adoc[v0.3 Track A & C evidence], link:live-runs/2026-11-28-v0.3-track-a-a3-starter-topics.adoc[v0.3 release-gate checkpoint].
 
 v0.2 measured and closed four constraints in order:
 . dead air (#87 S1);
@@ -53,7 +53,7 @@ For v0.3, #489 owns the representative watchable-hour evidence and release decis
 * evaluate the shipped #80 S1 default, including missing or expired antecedents; use the earlier A/B runs as short-run reference, not a substitute for hour-scale evidence;
 * measure the delivered #79 selection policy under representative bursts; distinguish answered, coalesced, superseded and dropped comments;
 * run compatible mixed local-profile sessions with quiet windows, voice/chat, interruption and operator control; record revision, profile/configuration and enabled adapters;
-* collect privacy-safe human quality judgments (#59), latency distributions, resource trends, fallback outcomes and clean shutdown;
+* complete privacy-safe human quality review of the topics-enabled run (#59) and record latency distributions, resource trends, fallback outcomes and clean shutdown for comparable runs;
 * repeat compatible sessions until the relevant #71 sample floors and calibration requirements are met; measure fault/recovery scenarios separately when necessary.
 
 Missing evidence means +not established+, not +no bottleneck+.
