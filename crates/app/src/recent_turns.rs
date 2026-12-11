@@ -356,7 +356,8 @@ impl RecentTurns {
         comment: &str,
         now_ms: u64,
     ) -> Option<(Intent, Vec<&Turn>)> {
-        if !points_back(comment) {
+        // A topic change is not a pointer back, even though it says "さっき".
+        if !points_back(comment) || mentions(comment, TOPIC_CHANGE) {
             return None;
         }
         self.evict(now_ms);
@@ -386,7 +387,17 @@ impl RecentTurns {
             });
             (Intent::SameQuestion, other.take(1).collect())
         } else if content.is_empty() {
-            (Intent::Bare, live().collect())
+            // Two turns of different kinds where the viewer's own previous
+            // message got the reply: that reply is the referent.
+            let pair: Vec<&Turn> = live().take(CANDIDATES_MAX).collect();
+            let own_reply = pair.iter().find(|turn| {
+                turn.kind == TurnKind::ChatReply && requester.is_some() && turn.speaker == mine
+            });
+            let mixed = pair.len() == 2 && pair[0].kind != pair[1].kind;
+            match own_reply {
+                Some(turn) if mixed => (Intent::Bare, vec![*turn]),
+                _ => (Intent::Bare, pair),
+            }
         } else {
             // The viewer names a topic: a listed turn that carries it is the
             // referent, the newest such turn.
@@ -398,7 +409,9 @@ impl RecentTurns {
                 })
                 .take(1)
                 .collect();
-            if named.is_empty() {
+            if named.is_empty() && asks_afresh(comment) {
+                (Intent::Fresh, live().collect())
+            } else if named.is_empty() {
                 (Intent::Content, live().collect())
             } else {
                 (Intent::Confirm, named)
@@ -455,8 +468,10 @@ enum Intent {
     SameQuestion,
     /// The viewer names something that matches a listed turn.
     Confirm,
-    /// The viewer names something no listed turn carries.
+    /// The viewer names something no listed turn carries, about earlier talk.
     Content,
+    /// The viewer asks a new question of their own: the turns are background.
+    Fresh,
     /// A bare demonstrative with no content word of its own.
     Bare,
 }
@@ -470,6 +485,7 @@ impl Intent {
             Self::SameQuestion => "same_question",
             Self::Confirm => "confirm",
             Self::Content => "content",
+            Self::Fresh => "fresh",
             Self::Bare => "bare",
         }
     }
@@ -478,6 +494,19 @@ impl Intent {
 /// A topic run must be this long to match a listed turn: two characters are
 /// too often a common word (好き, 今日) to name a referent.
 const MATCH_MIN_CHARS: usize = 3;
+/// The message changes the subject: nothing is being pointed back at.
+const TOPIC_CHANGE: &[&str] = &["別の質問", "話題を変え", "新しい話題", "次の話題"];
+/// Words with which a question is about what was said earlier.
+const ABOUT_EARLIER: &[&str] = &[
+    "どういう意味",
+    "どういうこと",
+    "覚えて",
+    "言った",
+    "言って",
+    "話した",
+    "話して",
+    "聞いた",
+];
 /// Asks for a recap of what was talked about.
 const RECAP: &[&str] = &["何の話", "何を話", "何話", "どんな話", "どんなこと話"];
 /// Asks for exactly one topic.
@@ -516,6 +545,13 @@ const NO_CONTENT: &[&str] = &[
 ];
 /// Characters that end a run of topic words: particles, endings, punctuation.
 const RUN_BREAKS: &str = "のをはがにへとでもてただよねかなやしっますけ？！?!、。,. 　\n";
+
+/// The message asks a question of its own: it ends as a question and does not
+/// ask about earlier talk.
+fn asks_afresh(comment: &str) -> bool {
+    let question = comment.contains('？') || comment.contains('?');
+    question && !mentions(comment, ABOUT_EARLIER)
+}
 
 /// The topic-bearing runs of a comment: what is left after the pointing-back
 /// words and fillers are removed and the text is cut at particles. Runs of one
@@ -1038,13 +1074,79 @@ mod tests {
             "ミステリーが好きかな！",
             SEC,
         );
+        let item = candidates(&mut ring, "b-key", "さっきの話。好きな色は？", 2 * SEC);
+        assert!(item.unwrap().contains("intent: fresh"));
+    }
+
+    #[test]
+    fn a_topic_change_gets_no_candidates_even_when_it_says_earlier() {
+        let mut ring = three_turns();
+        for comment in [
+            "さっきの話と別の質問。好きな色は？",
+            "さっきの話題を変えよう",
+            "さっきまでと違う、新しい話題。好きな色は？",
+            "それと次の話題は料理",
+        ] {
+            assert_eq!(
+                candidates(&mut ring, "b-key", comment, 40 * SEC),
+                None,
+                "{comment}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_of_their_own_is_fresh_and_never_a_not_remembered() {
+        let mut ring = three_turns();
+        for comment in [
+            "さっきと同じ質問。好きな動物は？",
+            "同じ質問です、好きな乗り物は？",
+        ] {
+            assert_eq!(
+                candidates(&mut ring, "b-key", comment, 40 * SEC).as_deref(),
+                Some(
+                    "thread_candidates:\nrequester: b\nintent: fresh\nT3: ゲームは何でも好き！\nT2: お菓子ならクッキー！\ncount: 2"
+                ),
+                "{comment}"
+            );
+        }
+        // A question about what was said earlier is not a fresh one.
+        for comment in [
+            "さっきの反応はどういう意味？",
+            "海の話じゃなくて、さっきの色の話",
+        ] {
+            let item = candidates(&mut ring, "b-key", comment, 40 * SEC).unwrap();
+            assert!(item.contains("intent: content"), "{comment}: {item}");
+        }
+        // The same question on a topic a listed turn carries is confirmed.
         let item = candidates(
             &mut ring,
             "b-key",
-            "さっきの話と別の質問。好きな色は？",
+            "さっきと同じ質問。冬の食べ物は？",
+            40 * SEC,
+        );
+        assert!(item.unwrap().contains("intent: confirm"));
+    }
+
+    #[test]
+    fn a_bare_demonstrative_prefers_the_reply_its_own_message_got_over_an_initiative() {
+        let mut ring = RecentTurns::default();
+        answer(&mut ring, "e1", Some("b-key"), "ゲームは何でも好き！", SEC);
+        ring.record(
+            "init-1",
+            TurnKind::Initiative,
+            "朝型ですか夜型ですか？",
             2 * SEC,
         );
-        assert!(item.unwrap().contains("intent: content"));
+        assert_eq!(
+            candidates(&mut ring, "b-key", "それってどういう意味？", 3 * SEC).as_deref(),
+            Some(
+                "thread_candidates:\nrequester: a\nintent: bare\nT1: ゲームは何でも好き！\ncount: 1"
+            )
+        );
+        // The reply served somebody else: both stay, and the model asks.
+        let item = candidates(&mut ring, "c-key", "それってどういう意味？", 3 * SEC).unwrap();
+        assert!(item.ends_with("count: 2"), "{item}");
     }
 
     #[test]
