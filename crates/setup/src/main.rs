@@ -1,5 +1,6 @@
 //! `aivtuber-setup`: first-run setup and launcher for the local profile.
 //!
+//!   aivtuber-setup       (guided setup when all standard streams are terminals)
 //!   aivtuber-setup local [--dry-run] [--offline] [--force] [--llama-flavor vulkan|cpu]
 //!                        [--skip llama,llm,vad,stt,tts,avatar,audio]
 //!                        [--root DIR] [--assets DIR] [--env-file FILE] [--llama-port N]
@@ -13,7 +14,7 @@
 //!   aivtuber-setup start [--env-file FILE] [--dry-run] [--verbose] [--voice-input on|off] [--open]
 //!
 //! Exit codes: 0 success, 1 a step failed (the message says which and how to
-//! fix it), 2 bad arguments.
+//! fix it), 2 bad arguments, 130 interactive prompt cancelled.
 
 use aivtuber_setup::config::HybridSetup;
 use aivtuber_setup::download::DownloadConfig;
@@ -24,6 +25,7 @@ use aivtuber_setup::prereq;
 use aivtuber_setup::start::{self, StartOptions};
 use aivtuber_setup::vcruntime;
 use clap::{Parser, Subcommand};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -32,7 +34,8 @@ use std::time::Duration;
 #[command(
     name = "aivtuber-setup",
     version,
-    about = "First-run setup for the local profile"
+    about = "First-run setup for local and OpenRouter profiles",
+    after_help = "Run without arguments in a terminal for guided setup."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -217,7 +220,7 @@ fn run_local(args: LocalArgs) -> Result<(), String> {
     local::run(&opts, &Manifest::embedded(), &probe, &mut std::io::stdout()).map(|_| ())
 }
 
-fn run_hybrid(args: HybridArgs) -> Result<(), String> {
+fn run_hybrid(args: HybridArgs) -> Result<(), SetupError> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -230,10 +233,10 @@ fn run_hybrid(args: HybridArgs) -> Result<(), String> {
     let models = hybrid::resolve_models(&args.models)?;
     // Fail before asking for a key that would be thrown away.
     if !args.dry_run && !args.force && env_file.exists() {
-        return Err(format!(
+        return Err(SetupError::Failed(format!(
             "{} already exists and is never overwritten without --force (--force writes new secrets and the key you give now)",
             env_file.display()
-        ));
+        )));
     }
     let api_key = if args.dry_run {
         None
@@ -260,7 +263,9 @@ fn run_hybrid(args: HybridArgs) -> Result<(), String> {
     };
     if args.check_key && opts.offline {
         return Err(
-            "--check-key needs the network and cannot be combined with --offline".to_owned(),
+            "--check-key needs the network and cannot be combined with --offline"
+                .to_owned()
+                .into(),
         );
     }
     let probe = prereq::check();
@@ -272,6 +277,7 @@ fn run_hybrid(args: HybridArgs) -> Result<(), String> {
         &mut std::io::stdout(),
     )
     .map(|_| ())
+    .map_err(SetupError::from)
 }
 
 fn run_start(args: StartArgs) -> Result<i32, String> {
@@ -289,16 +295,82 @@ fn run_start(args: StartArgs) -> Result<i32, String> {
     })
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match cli.command {
-        Command::Local(args) => run_local(*args).map(|()| 0),
-        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
-        Command::Start(args) => run_start(args),
+fn guided_setup() -> io::Result<Option<Cli>> {
+    cliclack::intro("初回セットアップ / First-run setup")?;
+    let profile = cliclack::select("プロファイルを選んでください / Choose a profile")
+        .item(
+            "local",
+            "ローカル / Local",
+            "モデルをダウンロードし、このPCで実行 / Download and run the model on this PC",
+        )
+        .item(
+            "hybrid",
+            "OpenRouter",
+            "利用料金がかかり、チャットを送信 / Usage is billed and chat is sent to OpenRouter",
+        )
+        .initial_value("local")
+        .interact()?;
+    let proceed = cliclack::confirm("セットアップを開始しますか？ / Start setup?")
+        .initial_value(false)
+        .interact()?;
+    if !proceed {
+        cliclack::outro_cancel("セットアップを中止しました / Setup cancelled")?;
+        return Ok(None);
+    }
+
+    cliclack::outro("セットアップを開始します / Starting setup")?;
+    Ok(Some(Cli::parse_from(["aivtuber-setup", profile])))
+}
+
+enum SetupError {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for SetupError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<io::Error> for SetupError {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::Interrupted {
+            Self::Cancelled
+        } else {
+            Self::Failed(error.to_string())
+        }
+    }
+}
+
+fn run() -> Result<i32, SetupError> {
+    let cli = if std::env::args_os().len() == 1
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+    {
+        let Some(cli) = guided_setup()? else {
+            return Ok(0);
+        };
+        cli
+    } else {
+        Cli::parse()
     };
-    match result {
+    match cli.command {
+        Command::Local(args) => run_local(*args).map(|()| 0).map_err(SetupError::from),
+        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
+        Command::Start(args) => run_start(args).map_err(SetupError::from),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-        Err(message) => {
+        Err(SetupError::Cancelled) => {
+            let _ = cliclack::outro_cancel("セットアップを中止しました / Setup cancelled");
+            ExitCode::from(130)
+        }
+        Err(SetupError::Failed(message)) => {
             eprintln!("aivtuber-setup: {message}");
             ExitCode::from(1)
         }

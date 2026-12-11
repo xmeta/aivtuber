@@ -53,10 +53,15 @@ quickstart:
 
 In short, from this directory (after the checksum check above):
   1. aivtuber-setup local --dry-run   shows what will be fetched, no network
-  2. aivtuber-setup local             fetches and verifies the models once (about
-                                      3 GB), writes local-profile.env, prints the
-                                      licence duties and the start command
-  3. aivtuber-setup start             starts the language model and the performer; it
+  2. aivtuber-setup                   opens the setup guide in your terminal.
+                                      Choose Local or OpenRouter with the arrow
+                                      keys and confirm. Setup fetches and verifies
+                                      the models, writes the profile configuration,
+                                      and prints the licence duties and start command.
+                                      You can also run "aivtuber-setup local" or
+                                      "aivtuber-setup hybrid" directly.
+  3. Run the printed start command.  "aivtuber-setup start" launches the performer
+                                      and, for Local, its language model server. It
                                       prints the operation panel URL (open it in a
                                       browser: type to the performer, stop, mute) and
                                       the avatar URL. Both carry a per-launch secret.

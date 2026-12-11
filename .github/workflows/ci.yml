@@ -237,6 +237,11 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true'
         run: cargo build --locked --workspace
 
+      - name: Setup key prompt (Linux PTY)
+        if: needs.changes.outputs.docs_only != 'true'
+        timeout-minutes: 2
+        run: python3 scripts/smoke-setup-terminal.py target/debug/aivtuber-setup
+
       - name: Replay benchmark smoke
         if: needs.changes.outputs.docs_only != 'true'
         run: cargo run --locked -p aivtuber-app --bin replay-benchmark -- examples/benchmarks/replay-comparison.json target/ci-benchmark
@@ -278,6 +283,33 @@ jobs:
           path: crates/scheduler/proptest-regressions/
           if-no-files-found: ignore
           retention-days: 14
+
+  setup-terminal-windows:
+    name: Setup key prompt (Windows ConPTY)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # Test-only ConPTY driver. The hash pins the Windows x64 CPython 3.12 wheel.
+      - name: Install pywinpty
+        shell: pwsh
+        run: |
+          $requirements = Join-Path $env:RUNNER_TEMP "setup-winpty-requirements.txt"
+          "pywinpty==3.1.2 --hash=sha256:220e30a8cccd7f0be3356d4e3e56fdcda2ae45edc1de526b440c4031fe9308da" |
+            Set-Content -Encoding ascii $requirements
+          python -m pip install --require-hashes --only-binary :all: --no-deps -r $requirements
+      - run: cargo build --locked -p aivtuber-setup --bin aivtuber-setup
+      - name: Exercise the offline key prompt
+        timeout-minutes: 2
+        run: python scripts/smoke-setup-terminal.py target/debug/aivtuber-setup.exe
 
   # Issue #354: the native output device (cpal through rodio's `playback`).
   # Before this job existed the reconnect code was never *compiled* in CI: the
