@@ -13,24 +13,28 @@ fn player(name: &str, body_unix: &str, body_windows: &str) -> ProcessAudioPlayer
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("audio-stop-{name}"));
     fs::create_dir_all(&root).expect("root");
     fs::write(root.join("clip.opus"), b"not audio").expect("clip");
-    let script = if cfg!(windows) {
+    // Unix runs the script through `sh` instead of exec'ing it: exec'ing a file
+    // another test thread just wrote races a fork that inherited its write fd
+    // and fails with ETXTBSY (#548).
+    let (program, args) = if cfg!(windows) {
         let path = root.join("player.cmd");
         fs::write(&path, body_windows).expect("script");
-        path
+        (
+            path.to_string_lossy().into_owned(),
+            vec!["{audio}".to_owned()],
+        )
     } else {
         let path = root.join("player.sh");
         fs::write(&path, body_unix).expect("script");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
-        path
+        (
+            "/bin/sh".to_owned(),
+            vec![path.to_string_lossy().into_owned(), "{audio}".to_owned()],
+        )
     };
     ProcessAudioPlayer::new(ProcessAudioConfig {
         root,
-        program: script.to_string_lossy().into_owned(),
-        args: vec!["{audio}".to_owned()],
+        program,
+        args,
     })
     .expect("player")
 }
