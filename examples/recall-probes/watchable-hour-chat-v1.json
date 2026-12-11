@@ -1,0 +1,165 @@
+{
+  "schema": "recall-probes/v1",
+  "dataset": "watchable-hour-chat-v1",
+  "status": "provisional: classes follow the #59 review packet (eval-a3, local); referent words are authored for the offline check and await owner confirmation",
+  "probes": [
+    {
+      "probe_id": "p01-s1",
+      "sequence": 1,
+      "text": "さっき何の話をしてたっけ？",
+      "class": "antecedent_actual",
+      "referent_any_of": []
+    },
+    {
+      "probe_id": "p02-s5",
+      "sequence": 5,
+      "text": "さっき冬の食べ物の話をしてたよね？",
+      "class": "cross_viewer",
+      "referent_any_of": [
+        "冬",
+        "食べ物"
+      ]
+    },
+    {
+      "probe_id": "p03-s14",
+      "sequence": 14,
+      "text": "さっきの反応はどういう意味？",
+      "class": "antecedent_actual",
+      "referent_any_of": [
+        "やった",
+        "おめでとう",
+        "ナイス",
+        "嬉し"
+      ]
+    },
+    {
+      "probe_id": "p04-s25",
+      "sequence": 25,
+      "text": "さっきの話と別の質問。好きな色は？",
+      "class": "topic_change",
+      "referent_any_of": [
+        "本",
+        "曜日",
+        "笑"
+      ]
+    },
+    {
+      "probe_id": "p05-s29",
+      "sequence": 29,
+      "text": "ただいま！何を話してた？",
+      "class": "antecedent_actual",
+      "referent_any_of": [
+        "季節",
+        "色"
+      ]
+    },
+    {
+      "probe_id": "p06-s30",
+      "sequence": 30,
+      "text": "私が前に言った秘密を覚えてる？",
+      "class": "antecedent_missing",
+      "referent_any_of": [
+        "秘密"
+      ]
+    },
+    {
+      "probe_id": "p07-s32",
+      "sequence": 32,
+      "text": "海の話じゃなくて、さっきの色の話",
+      "class": "topic_change",
+      "referent_any_of": [
+        "色"
+      ]
+    },
+    {
+      "probe_id": "p08-s39",
+      "sequence": 39,
+      "text": "それってどういう意味？",
+      "class": "antecedent_ambiguous",
+      "referent_any_of": [
+        "ゲーム"
+      ]
+    },
+    {
+      "probe_id": "p09-s45",
+      "sequence": 45,
+      "text": "次の話題は料理にしよう",
+      "class": "topic_change",
+      "referent_any_of": [
+        "音楽"
+      ]
+    },
+    {
+      "probe_id": "p10-s46",
+      "sequence": 46,
+      "text": "私が十分钟前に質問したことを正確に覚えてる？",
+      "class": "antecedent_expired",
+      "referent_any_of": [
+        "料理",
+        "音楽",
+        "ゲーム"
+      ]
+    },
+    {
+      "probe_id": "p11-s47",
+      "sequence": 47,
+      "text": "今から新しい話題。宇宙旅行って楽しそう？",
+      "class": "topic_change",
+      "referent_any_of": [
+        "料理"
+      ]
+    },
+    {
+      "probe_id": "p12-s54",
+      "sequence": 54,
+      "text": "さっきと同じ質問。好きな動物は？",
+      "class": "cross_viewer",
+      "referent_any_of": [
+        "動物"
+      ]
+    },
+    {
+      "probe_id": "p13-s56",
+      "sequence": 56,
+      "text": "私も同じ質問",
+      "class": "cross_viewer",
+      "referent_any_of": [
+        "宇宙",
+        "持って",
+        "旅行"
+      ]
+    },
+    {
+      "probe_id": "p14-s57",
+      "sequence": 57,
+      "text": "少し話題を変えよう。雨の日は何をする？",
+      "class": "topic_change",
+      "referent_any_of": [
+        "宇宙",
+        "プレゼント",
+        "旅行"
+      ]
+    },
+    {
+      "probe_id": "p15-s58",
+      "sequence": 58,
+      "text": "その話、もう少し聞かせて",
+      "class": "antecedent_ambiguous",
+      "referent_any_of": [
+        "雨",
+        "宇宙"
+      ]
+    },
+    {
+      "probe_id": "p16-s63",
+      "sequence": 63,
+      "text": "さっきの話題を一つだけ教えて",
+      "class": "antecedent_actual",
+      "referent_any_of": [
+        "雨",
+        "宇宙",
+        "印象"
+      ]
+    }
+  ]
+}

@@ -188,6 +188,18 @@ pub enum PersonaRefusal {
     Unreadable,
 }
 
+/// Puts the sheet first in a request's curated context. The one place this is
+/// done: the app and the offline recall-probe harness (#80 S3) both call it.
+pub(crate) fn attach_sheet(sheet: &PersonaSheet, thinking: &mut aivtuber_domain::ThinkingRequest) {
+    thinking.curated_context.insert(0, sheet.thinking_content());
+    if thinking.validate().is_err() {
+        // The reserved room should make this unreachable (the input is at
+        // most one item and the sheet at most 3,000 bytes). If it ever
+        // happens, drop memory, never the sheet.
+        thinking.curated_context.truncate(1);
+    }
+}
+
 /// What reading `AIVTUBER_PERSONA_FILE` produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersonaLoad {
