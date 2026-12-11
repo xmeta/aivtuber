@@ -3348,6 +3348,11 @@ where
         if let (Some(lane), Some((source, actor))) = (self.chat_burst.as_mut(), permit.actor()) {
             lane.erase_actor(source, actor, now_ms);
         }
+        // #80: the viewer's label and the turns that answered them leave the
+        // thread ring, whether or not a memory store is composed.
+        if let Some((source, actor)) = permit.actor() {
+            self.erase_recent_turns_actor(source, actor);
+        }
         let Some(adaptation) = self.adaptation.as_mut() else {
             return Ok(None);
         };

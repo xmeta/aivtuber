@@ -1,5 +1,5 @@
 = ADR-0030: Bounded session-local conversation-thread context for referent recall
-:status: Proposed
+:status: Proposed (S1+S2 implemented behind AIVTUBER_RECENT_TOPICS; owner confirmation of the offline ratings pending; Tier 1 / S4 not built)
 :date: 2026-12-11
 
 == Context
@@ -248,6 +248,18 @@ Per the owner's preference, prompt and context changes are judged by generating 
 |===
 
 Order: S3, then S1 and S2 together if the result supports it. Implementation waits for `status:agent-ready` and for the owner's decision on Tier 1.
+
+== Implementation notes (S1+S2, #80)
+
+Implemented in `crates/app/src/recent_turns.rs` (ring, labels, lexicon, candidate rule, erase) and `crates/adapters/src/openai.rs` (`RECENT_TURNS_INSTRUCTION`, `THREAD_CANDIDATES_LABEL`). No wire, schema or `ThinkingContextSource` change. Deviations and findings, all inside the ADR's bounds:
+
+* *Requester label.* The label is assigned when the request is built (`attach_recent_turns`, from the envelope's source-scoped actor key, the same key the chat-burst lane uses) and joined to the turn by `PhraseLink::root_event_id` when the audio is recorded. A turn the performer started itself, or one with no actor, renders as `you`. When all 8 labels are live, the least recently seen actor loses its label *and its turns*, so a recycled letter never names two viewers.
+* *Byte cap bites first.* 8 entries of 40 Japanese characters exceed 768 bytes, so with long clips fewer than 8 survive (oldest first).
+* *Candidate rule and intent (refines step 3, after the coordinator's review of the first offline run found it over-asked either-or questions).* `thread_candidates:` carries a closed `intent:` chosen by code from the comment's words, so the model never decides it: `own` (`私が`, `さっき私`, `前に言った`: only the requester's own turns, never another viewer's); `pick_one` (`一つだけ`: the newest turn, count 1); `recap` (`何の話`, `何を話`: the two newest, named without a question); `same_question` (`私も` / `同じ質問` with no topic word of its own: the newest `chat_reply` that answered another viewer, never an initiative or the viewer's own, count 1); `confirm` (the comment names a topic of at least 3 characters that a listed turn carries: that turn, count 1); `content` (about earlier talk, names a topic no listed turn carries: the two newest; answer if the first plausibly fits, otherwise say it is not remembered); `fresh` (the comment names topic words, ends as a question and does not ask about earlier talk, such as "同じ質問。好きな動物は？": the two newest as background only, and the model answers the question as a new one and never says it does not remember); `bare` (a demonstrative with no topic word: the two newest, or only the chat reply when one of the two is the reply the viewer's own previous message got and the other is an initiative). An either-or question is asked only for `bare` with count 2. Topic words are what remains after removing the lexicon and fillers and cutting at particles (`content_runs`, pure). A comment containing `別の質問`, `話題を変え`, `新しい話題` or `次の話題` is a topic change, not a pointer back, and gets no candidates item. The self-reference phrases also count as pointing back, so they get an honest `count: 0`.
+* *Hybrid profile.* The ADR-0009 egress control is an endpoint allowlist (`validate_thinking_endpoint`), not a per-item filter: no code path inspects `PrivacyClass` of a curated item. The `Pseudonymous` items therefore reach a remote Thinking host exactly as the current comment (`privacy: pseudonymous`) already does. Confirmed by search, recorded in docs/production-runtime.adoc.
+* *H4.* `PlaybackRoute::Generate` is the only route that carries a `ThinkingRequest`; template, asset and cached routes make no model call, so there is nothing to attach a ring to. H4 is therefore not a gap for the model path.
+* *Wording (S2).* After the first offline run the instruction gained two rules, because the model read `count: 2` as permission to say "I do not remember" and spoke the `T<n>` ids aloud: name both topics when the viewer asks what was talked about, and never say turn numbers or labels aloud.
+* *Offline check (counts only, 16 probes, recorded performer turns, local gemma-4-e4b; AI pre-rating by the implementer, one standard for all arms, not owner-confirmed).* Layer (a): the referent is in the context for 11 of the 14 probes that need one (baseline S1: 10 of 14) and among the candidates for 7; candidates were offered on 13 of 16. Layer (b): baseline 7 ok / 7 questionable / 2 bad; first S2 wording 11 / 5 / 0 but it asked either-or on recap, pick-one and named-topic comments; with intents 11 / 3 / 2, where two plain questions (p04, p12) were refused or deflected under `content`; with topic-change markers and the `fresh` intent 12 / 4 / 0 (baseline re-rated strictly: 8 / 6 / 2; first S2 wording 12 / 4 / 0). This is below the 13/16 promote threshold, so per the S2 acceptance the PR waits for the #59-style owner review before merge.
 
 == Consequences
 
