@@ -346,8 +346,8 @@ impl RecentTurns {
         item(self.render(now_ms))
     }
 
-    /// The candidate turns for a pointing-back comment, or `None` when the
-    /// comment does not point back. Pure: a function of the ring, the
+    /// The intent and candidate turns for a pointing-back comment, or `None`
+    /// when the comment does not point back. Pure: a function of the ring, the
     /// requester's label and the comment, in logical order.
     fn candidates(
         &mut self,
@@ -355,7 +355,7 @@ impl RecentTurns {
         current_root: &str,
         comment: &str,
         now_ms: u64,
-    ) -> Option<Vec<&Turn>> {
+    ) -> Option<(Intent, Vec<&Turn>)> {
         if !points_back(comment) {
             return None;
         }
@@ -366,21 +366,46 @@ impl RecentTurns {
                 .rev()
                 .filter(|turn| turn.root != current_root)
         };
-        let mut ordered: Vec<&Turn> = if mentions(comment, SELF_REFERENCE) {
+        let mine = requester_speaker(requester);
+        let content = content_runs(comment);
+        let (intent, pool): (Intent, Vec<&Turn>) = if mentions(comment, SELF_REFERENCE) {
             // Only the requester's own earlier turns: never another viewer's.
-            live()
-                .filter(|turn| requester.is_some_and(|me| turn.speaker == Speaker::Viewer(me)))
-                .collect()
-        } else if mentions(comment, OTHER_VIEWER) {
-            // "me too" points at someone else's earlier question first.
-            let others = live().filter(|turn| turn.speaker != requester_speaker(requester));
-            let mine = live().filter(|turn| turn.speaker == requester_speaker(requester));
-            others.chain(mine).collect()
+            let own = live().filter(|turn| requester.is_some() && turn.speaker == mine);
+            (Intent::Own, own.collect())
+        } else if mentions(comment, PICK_ONE) {
+            (Intent::PickOne, live().take(1).collect())
+        } else if mentions(comment, RECAP) {
+            (Intent::Recap, live().collect())
+        } else if content.is_empty() && mentions(comment, OTHER_VIEWER) {
+            // "me too": the newest reply that answered another viewer's
+            // question, never an initiative and never the viewer's own.
+            let other = live().filter(|turn| {
+                turn.kind == TurnKind::ChatReply
+                    && matches!(turn.speaker, Speaker::Viewer(_))
+                    && turn.speaker != mine
+            });
+            (Intent::SameQuestion, other.take(1).collect())
+        } else if content.is_empty() {
+            (Intent::Bare, live().collect())
         } else {
-            live().collect()
+            // The viewer names a topic: a listed turn that carries it is the
+            // referent, the newest such turn.
+            let named: Vec<&Turn> = live()
+                .filter(|turn| {
+                    content.iter().any(|run| {
+                        run.chars().count() >= MATCH_MIN_CHARS && turn.phrase.contains(run.as_str())
+                    })
+                })
+                .take(1)
+                .collect();
+            if named.is_empty() {
+                (Intent::Content, live().collect())
+            } else {
+                (Intent::Confirm, named)
+            }
         };
         let mut kept: Vec<&Turn> = Vec::with_capacity(CANDIDATES_MAX);
-        for turn in ordered.drain(..) {
+        for turn in pool {
             if kept
                 .iter()
                 .all(|seen| fold(&seen.phrase) != fold(&turn.phrase))
@@ -391,7 +416,7 @@ impl RecentTurns {
                 break;
             }
         }
-        Some(kept)
+        Some((intent, kept))
     }
 
     /// The `thread_candidates:` item for a comment, when it points back.
@@ -402,10 +427,11 @@ impl RecentTurns {
         comment: &str,
         now_ms: u64,
     ) -> Option<ThinkingContent> {
-        let kept = self.candidates(requester, current_root, comment, now_ms)?;
+        let (intent, kept) = self.candidates(requester, current_root, comment, now_ms)?;
         let mut text = format!(
-            "{THREAD_CANDIDATES_LABEL}\nrequester: {}",
-            requester.map_or('-', label_char)
+            "{THREAD_CANDIDATES_LABEL}\nrequester: {}\nintent: {}",
+            requester.map_or('-', label_char),
+            intent.name()
         );
         for turn in &kept {
             text.push_str(&format!("\nT{}: {}", turn.seq, turn.phrase));
@@ -413,6 +439,96 @@ impl RecentTurns {
         text.push_str(&format!("\ncount: {}", kept.len()));
         Some(item(text))
     }
+}
+
+/// What the comment asks of the listed turns. Closed, chosen by code from the
+/// comment's words; the model is told what each means and never decides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    /// The viewer asks about their own earlier turn or words.
+    Own,
+    /// "Tell me one topic".
+    PickOne,
+    /// "What were we talking about?"
+    Recap,
+    /// "Me too / same question": answer another viewer's question again.
+    SameQuestion,
+    /// The viewer names something that matches a listed turn.
+    Confirm,
+    /// The viewer names something no listed turn carries.
+    Content,
+    /// A bare demonstrative with no content word of its own.
+    Bare,
+}
+
+impl Intent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::PickOne => "pick_one",
+            Self::Recap => "recap",
+            Self::SameQuestion => "same_question",
+            Self::Confirm => "confirm",
+            Self::Content => "content",
+            Self::Bare => "bare",
+        }
+    }
+}
+
+/// A topic run must be this long to match a listed turn: two characters are
+/// too often a common word (好き, 今日) to name a referent.
+const MATCH_MIN_CHARS: usize = 3;
+/// Asks for a recap of what was talked about.
+const RECAP: &[&str] = &["何の話", "何を話", "何話", "どんな話", "どんなこと話"];
+/// Asks for exactly one topic.
+const PICK_ONE: &[&str] = &["一つだけ", "1つだけ", "ひとつだけ"];
+/// Words that carry no topic of their own: the pointing-back lexicon, generic
+/// requests and fillers. Longer entries first, so they are removed whole.
+const NO_CONTENT: &[&str] = &[
+    "どういう意味",
+    "どういうこと",
+    "もう少し",
+    "聞かせて",
+    "聞きたい",
+    "覚えてる",
+    "教えて",
+    "詳しく",
+    "ただいま",
+    "さっきの話",
+    "その話",
+    "別の質問",
+    "同じ質問",
+    "さっき",
+    "先ほど",
+    "前の",
+    "もっと",
+    "ください",
+    "質問",
+    "話題",
+    "意味",
+    "それ",
+    "あれ",
+    "私も",
+    "私が",
+    "何の",
+    "何を",
+    "話",
+];
+/// Characters that end a run of topic words: particles, endings, punctuation.
+const RUN_BREAKS: &str = "のをはがにへとでもてただよねかなやしっますけ？！?!、。,. 　\n";
+
+/// The topic-bearing runs of a comment: what is left after the pointing-back
+/// words and fillers are removed and the text is cut at particles. Runs of one
+/// character are dropped. Pure and order-stable.
+fn content_runs(comment: &str) -> Vec<String> {
+    let mut rest = comment.to_owned();
+    for word in NO_CONTENT {
+        rest = rest.replace(word, "、");
+    }
+    rest.split(|c: char| RUN_BREAKS.contains(c))
+        .filter(|run| run.chars().count() >= 2)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn requester_speaker(requester: Option<u8>) -> Speaker {
@@ -825,33 +941,138 @@ mod tests {
     }
 
     #[test]
-    fn me_too_points_at_other_viewers_turns_first() {
+    fn me_too_answers_the_newest_reply_that_served_another_viewer() {
         let mut ring = three_turns();
-        // b says "me too": the other viewer's newest turns come first.
+        // An initiative is newer still, and never the referent.
+        ring.record("init-9", TurnKind::Initiative, "子どもの頃の話", 35 * SEC);
         assert_eq!(
             candidates(&mut ring, "b-key", "私も同じ質問", 40 * SEC).as_deref(),
             Some(
-                "thread_candidates:\nrequester: b\nT3: ゲームは何でも好き！\nT1: 冬の食べ物ですか？\ncount: 2"
+                "thread_candidates:\nrequester: b\nintent: same_question\nT3: ゲームは何でも好き！\ncount: 1"
             )
         );
-        // a says it: b's turn is the other viewer's, then a's own newest.
+        // a says it: b's turn is the only other viewer's.
         assert_eq!(
-            candidates(&mut ring, "a-key", "私も同じ質問", 40 * SEC).as_deref(),
+            candidates(&mut ring, "a-key", "私も", 40 * SEC).as_deref(),
             Some(
-                "thread_candidates:\nrequester: a\nT2: お菓子ならクッキー！\nT3: ゲームは何でも好き！\ncount: 2"
+                "thread_candidates:\nrequester: a\nintent: same_question\nT2: お菓子ならクッキー！\ncount: 1"
+            )
+        );
+        // Nobody else was answered: an honest zero.
+        let mut alone = RecentTurns::default();
+        answer(&mut alone, "e1", Some("a-key"), "自分への返事", SEC);
+        assert_eq!(
+            candidates(&mut alone, "a-key", "私も同じ質問", 2 * SEC).as_deref(),
+            Some("thread_candidates:\nrequester: a\nintent: same_question\ncount: 0")
+        );
+    }
+
+    #[test]
+    fn a_bare_demonstrative_gets_the_two_newest_turns_to_choose_from() {
+        let mut ring = three_turns();
+        for comment in [
+            "その話もっと聞きたい",
+            "それってどういう意味？",
+            "その話、もう少し聞かせて",
+        ] {
+            assert_eq!(
+                candidates(&mut ring, "b-key", comment, 40 * SEC).as_deref(),
+                Some(
+                    "thread_candidates:\nrequester: b\nintent: bare\nT3: ゲームは何でも好き！\nT2: お菓子ならクッキー！\ncount: 2"
+                ),
+                "{comment}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recap_request_names_the_two_newest_topics() {
+        let mut ring = three_turns();
+        for comment in ["さっき何の話をしてたっけ？", "ただいま！何を話してた？"]
+        {
+            assert_eq!(
+                candidates(&mut ring, "b-key", comment, 40 * SEC).as_deref(),
+                Some(
+                    "thread_candidates:\nrequester: b\nintent: recap\nT3: ゲームは何でも好き！\nT2: お菓子ならクッキー！\ncount: 2"
+                ),
+                "{comment}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pick_one_request_gets_exactly_the_newest_turn() {
+        let mut ring = three_turns();
+        assert_eq!(
+            candidates(&mut ring, "b-key", "さっきの話題を一つだけ教えて", 40 * SEC).as_deref(),
+            Some(
+                "thread_candidates:\nrequester: b\nintent: pick_one\nT3: ゲームは何でも好き！\ncount: 1"
             )
         );
     }
 
     #[test]
-    fn a_plain_pointer_takes_the_two_newest_turns() {
+    fn a_named_topic_that_a_listed_turn_carries_is_confirmed_not_asked() {
         let mut ring = three_turns();
         assert_eq!(
-            candidates(&mut ring, "b-key", "その話もっと聞きたい", 40 * SEC).as_deref(),
+            candidates(
+                &mut ring,
+                "b-key",
+                "さっき冬の食べ物の話をしてたよね？",
+                40 * SEC
+            )
+            .as_deref(),
             Some(
-                "thread_candidates:\nrequester: b\nT3: ゲームは何でも好き！\nT2: お菓子ならクッキー！\ncount: 2"
+                "thread_candidates:\nrequester: b\nintent: confirm\nT1: 冬の食べ物ですか？\ncount: 1"
             )
         );
+    }
+
+    #[test]
+    fn a_two_character_word_is_too_common_to_confirm_a_turn() {
+        let mut ring = RecentTurns::default();
+        answer(
+            &mut ring,
+            "e1",
+            Some("a-key"),
+            "ミステリーが好きかな！",
+            SEC,
+        );
+        let item = candidates(
+            &mut ring,
+            "b-key",
+            "さっきの話と別の質問。好きな色は？",
+            2 * SEC,
+        );
+        assert!(item.unwrap().contains("intent: content"));
+    }
+
+    #[test]
+    fn a_named_topic_no_listed_turn_carries_is_content_with_the_newest_two() {
+        let mut ring = three_turns();
+        assert_eq!(
+            candidates(&mut ring, "b-key", "さっきの反応はどういう意味？", 40 * SEC).as_deref(),
+            Some(
+                "thread_candidates:\nrequester: b\nintent: content\nT3: ゲームは何でも好き！\nT2: お菓子ならクッキー！\ncount: 2"
+            )
+        );
+    }
+
+    #[test]
+    fn content_runs_drop_the_lexicon_fillers_and_particles() {
+        assert!(content_runs("それってどういう意味？").is_empty());
+        assert!(content_runs("私も同じ質問").is_empty());
+        assert!(content_runs("その話、もう少し聞かせて").is_empty());
+        assert_eq!(
+            content_runs("さっき冬の食べ物の話をしてたよね？"),
+            vec!["食べ物".to_owned()]
+        );
+        assert_eq!(
+            content_runs("さっきの反応はどういう意味？"),
+            vec!["反応".to_owned()]
+        );
+        // One character is not a topic.
+        assert!(content_runs("さっきの冬").is_empty());
     }
 
     #[test]
@@ -865,12 +1086,14 @@ mod tests {
                 40 * SEC
             )
             .as_deref(),
-            Some("thread_candidates:\nrequester: b\nT2: お菓子ならクッキー！\ncount: 1")
+            Some(
+                "thread_candidates:\nrequester: b\nintent: own\nT2: お菓子ならクッキー！\ncount: 1"
+            )
         );
         // A viewer with no turn gets none, never somebody else's.
         assert_eq!(
             candidates(&mut ring, "new-key", "さっき私が言ったこと", 40 * SEC).as_deref(),
-            Some("thread_candidates:\nrequester: c\ncount: 0")
+            Some("thread_candidates:\nrequester: c\nintent: own\ncount: 0")
         );
     }
 

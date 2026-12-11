@@ -136,7 +136,7 @@ fn a_pointing_back_comment_gets_labelled_turns_and_candidates_without_any_actor_
     let pick = items_with(&request, "thread_candidates:").remove(0);
     // The asking viewer is b; the other viewer's turn comes first.
     assert!(
-        pick.starts_with("thread_candidates:\nrequester: b\nT1: "),
+        pick.starts_with("thread_candidates:\nrequester: b\nintent: same_question\nT1: "),
         "{pick}"
     );
     for item in &request.curated_context {
