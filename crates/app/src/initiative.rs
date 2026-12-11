@@ -35,9 +35,11 @@
 //! something said earlier" invents it. The request carries no reply summaries
 //! for the same reason (the first invented topic fed back into every later
 //! request). What an initiative may talk about is the operator's topic list
-//! (`set_topics`): one topic per initiative, round-robin in logical time,
-//! skipping the topics used in the last N = min([`TOPIC_RECENT_MAX`], len-1)
-//! initiatives. With no topic the initiative runs without one and is counted.
+//! (`set_topics`): one topic per initiative, taken from a per-cycle
+//! permutation of the list (#583): every topic once per pass, each pass in a
+//! different order, seeded only from the list text and the pass number (no
+//! clock, no randomness), and never a topic used in the last
+//! K = min([`TOPIC_RECENT_MAX`], len/2) initiatives. With no topic the initiative runs without one and is counted.
 //! The choice is charged when the director fires, like the budget, so a failed
 //! generation never re-picks.
 //!
@@ -111,8 +113,8 @@ pub const LOG_CAPACITY: usize = 32;
 pub const RECENT_TEXTS_MAX: usize = 3;
 /// Characters kept per remembered text and per reply summary.
 pub const TEXT_MAX_CHARS: usize = 160;
-/// Most recently used topics remembered; the skip window is
-/// `min(TOPIC_RECENT_MAX, topics - 1)`.
+/// Most recently used topics remembered; the no-repeat window K is
+/// `min(TOPIC_RECENT_MAX, topics / 2)`.
 pub const TOPIC_RECENT_MAX: usize = 5;
 /// The prefix of an initiative event id; also how a reply is recognised.
 pub const EVENT_ID_PREFIX: &str = "initiative-";
@@ -339,8 +341,10 @@ pub struct InitiativeDirector {
     recent_texts: VecDeque<String>,
     /// The operator's topic list (at most `MAX_TOPICS`).
     topics: Vec<String>,
-    /// Where the next round-robin pick starts.
-    topic_cursor: usize,
+    /// Topic indexes not yet used in the current pass, in this pass's order.
+    topic_order: Vec<usize>,
+    /// Passes started so far; with the list text it seeds the next order.
+    topic_pass: u64,
     /// Topics used lately, oldest first (at most [`TOPIC_RECENT_MAX`]).
     recent_topics: VecDeque<String>,
     log: VecDeque<DecisionRecord>,
@@ -363,7 +367,8 @@ impl InitiativeDirector {
             last_suppression: None,
             recent_texts: VecDeque::new(),
             topics: Vec::new(),
-            topic_cursor: 0,
+            topic_order: Vec::new(),
+            topic_pass: 0,
             recent_topics: VecDeque::new(),
             log: VecDeque::new(),
             next_seq: 0,
@@ -406,7 +411,7 @@ impl InitiativeDirector {
 
     /// Replace the operator's topic list (already validated by
     /// `aivtuber_domain::parse_topics`; capped again here). A different list
-    /// restarts the round-robin at its first entry; the recently-used ring is
+    /// starts a fresh pass; the recently-used ring is
     /// kept, by text, so a topic still in the list is not repeated at once. The
     /// same list changes nothing.
     pub fn set_topics(&mut self, topics: &[String]) {
@@ -415,7 +420,7 @@ impl InitiativeDirector {
             return;
         }
         self.topics = capped.to_vec();
-        self.topic_cursor = 0;
+        self.topic_order.clear();
     }
 
     pub fn recent_texts(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -453,7 +458,7 @@ impl InitiativeDirector {
         self.window.clear();
         self.recent_texts.clear();
         self.recent_topics.clear();
-        self.topic_cursor = 0;
+        self.topic_order.clear();
         self.stop_hold_until_ms = None;
         self.last_suppression = None;
     }
@@ -580,30 +585,42 @@ impl InitiativeDirector {
         }
     }
 
-    /// Round-robin from the cursor, skipping the topics used in the last
-    /// N = min([`TOPIC_RECENT_MAX`], len - 1) initiatives, so with one topic
-    /// it repeats and with two it alternates. Pure in the list, the cursor and
-    /// the ring: nothing here reads a clock or randomness.
+    /// One topic per initiative from a per-pass permutation of the list: each
+    /// pass visits every topic once in an order seeded from the list text and
+    /// the pass number, and a topic used in the last K = min([`TOPIC_RECENT_MAX`],
+    /// len / 2) initiatives is never picked, across a pass boundary too (so
+    /// one topic repeats, and with two or three they alternate). Pure in the
+    /// list, the pass counter and the ring: nothing here reads a clock or
+    /// randomness, so a replay picks the same sequence.
     fn select_topic(&mut self) -> Option<TopicPick> {
         let len = self.topics.len();
         if len == 0 {
             return None;
         }
-        let window = TOPIC_RECENT_MAX.min(len - 1);
-        let start = self.topic_cursor % len;
-        let index = (0..len)
-            .map(|offset| (start + offset) % len)
-            .find(|candidate| {
-                !self
-                    .recent_topics
-                    .iter()
-                    .rev()
-                    .take(window)
-                    .any(|used| *used == self.topics[*candidate])
-            })
-            .unwrap_or(start);
+        let window = TOPIC_RECENT_MAX.min(len / 2);
+        let blocked = |topics: &[String], recent: &VecDeque<String>, candidate: usize| {
+            recent
+                .iter()
+                .rev()
+                .take(window)
+                .any(|used| *used == topics[candidate])
+        };
+        let mut position = self
+            .topic_order
+            .iter()
+            .position(|candidate| !blocked(&self.topics, &self.recent_topics, *candidate));
+        if position.is_none() {
+            // Pass exhausted, or only recently used topics are left: start a
+            // new pass. With window <= len / 2 it always holds a free topic.
+            self.topic_order = permutation(&self.topics, self.topic_pass);
+            self.topic_pass = self.topic_pass.saturating_add(1);
+            position = self
+                .topic_order
+                .iter()
+                .position(|candidate| !blocked(&self.topics, &self.recent_topics, *candidate));
+        }
+        let index = self.topic_order.remove(position.unwrap_or(0));
         let text = self.topics[index].clone();
-        self.topic_cursor = (index + 1) % len;
         if self.recent_topics.len() == TOPIC_RECENT_MAX {
             self.recent_topics.pop_front();
         }
@@ -709,18 +726,41 @@ impl InitiativeDirector {
     }
 }
 
+/// A deterministic shuffle of `0..topics.len()` (Fisher-Yates driven by
+/// splitmix64) seeded from the topic text and the pass number only.
+fn permutation(topics: &[String], pass: u64) -> Vec<usize> {
+    let mut state = 0xcbf2_9ce4_8422_2325_u64; // FNV-1a over the list text
+    for byte in topics.iter().flat_map(|topic| topic.bytes().chain(*b"\n")) {
+        state = (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    state ^= pass.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut next = move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut order: Vec<usize> = (0..topics.len()).collect();
+    for i in (1..order.len()).rev() {
+        let j = usize::try_from(next() % (i as u64 + 1)).unwrap_or(0);
+        order.swap(i, j);
+    }
+    order
+}
+
 /// The code-owned sentence that stands where a viewer's text would be. It is
 /// not viewer text and carries nothing but the closed kind.
 pub fn input_text(kind: InitiativeKind) -> &'static str {
     match kind {
         InitiativeKind::AudienceQuestion => {
-            "（配信が静かになりました。視聴者に向けて、自分から短い質問をひとつ投げかけてください。）"
+            "（視聴者に向けて、自分から短い質問をひとつ投げかけてください。）"
         }
         InitiativeKind::IdleObservation => {
-            "（配信が静かになりました。いまの様子について、自分から一言つぶやいてください。）"
+            "（話題について、自分から一言つぶやいてください。話題がなければ、自分の身近な軽い話をしてください。）"
         }
         InitiativeKind::RevisitTopic => {
-            "（配信が静かになりました。さっき話したことをひとつ取り上げて、自分から話を続けてください。）"
+            "（さっき話したことをひとつ取り上げて、自分から話を続けてください。）"
         }
     }
 }
@@ -1300,26 +1340,59 @@ mod tests {
         assert!(!kinds.contains(&RevisitTopic));
     }
 
+    fn numbered(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("topic-{i}")).collect()
+    }
+
     #[test]
-    fn topics_rotate_round_robin_in_logical_time() {
+    fn each_pass_visits_every_topic_once_in_a_different_order() {
         let mut d = director();
-        d.set_topics(&topics(&["a", "b", "c"]));
+        let list = numbered(24);
+        d.set_topics(&list);
         let mut t = 45 * SEC;
-        assert_eq!(
-            picked(&mut d, &mut t, 7),
-            ["a", "b", "c", "a", "b", "c", "a"]
-        );
-        assert_eq!(d.metrics().topics_used, 7);
+        let picks = picked(&mut d, &mut t, 24 * 3);
+        let passes: Vec<&[String]> = picks.chunks(24).collect();
+        for pass in &passes {
+            let mut sorted = pass.to_vec();
+            sorted.sort();
+            let mut expected = list.clone();
+            expected.sort();
+            assert_eq!(sorted, expected, "a pass uses every topic exactly once");
+        }
+        assert_ne!(passes[0], passes[1]);
+        assert_ne!(passes[1], passes[2]);
+        assert_ne!(passes[0], list.as_slice(), "not the list order");
+        assert_eq!(d.metrics().topics_used, 72);
         assert_eq!(d.metrics().without_topic, 0);
-        // The log names the index, never the text.
-        let indexes: Vec<_> = d
-            .log()
-            .filter_map(|record| match record.outcome {
-                Outcome::Fired { topic, .. } => Some(topic),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(indexes, [0, 1, 2, 0, 1, 2, 0].map(Some).to_vec());
+    }
+
+    #[test]
+    fn no_topic_repeats_within_k_including_across_passes() {
+        for len in 2..=32usize {
+            let mut d = director();
+            d.set_topics(&numbered(len));
+            let mut t = 45 * SEC;
+            let picks = picked(&mut d, &mut t, len * 5 + 3);
+            let k = TOPIC_RECENT_MAX.min(len / 2);
+            for (i, pick) in picks.iter().enumerate() {
+                let from = i.saturating_sub(k);
+                assert!(
+                    !picks[from..i].contains(pick),
+                    "len {len}: {pick} repeated within {k} at {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_topic_sequence_is_identical_across_two_replays() {
+        let run = || {
+            let mut d = director();
+            d.set_topics(&numbered(24));
+            let mut t = 45 * SEC;
+            picked(&mut d, &mut t, 100)
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]
@@ -1327,22 +1400,22 @@ mod tests {
         let mut d = director();
         d.set_topics(&topics(&["a", "b", "c", "d", "e", "f"]));
         let mut t = 45 * SEC;
-        assert_eq!(picked(&mut d, &mut t, 3), ["a", "b", "c"]);
-        // Reordered: the round-robin restarts at its first entry, but c and a
-        // were used within the last five, so the first free one is d.
+        let first = picked(&mut d, &mut t, 3);
+        // Reordered list: a fresh pass starts, but the last K = 3 picks stay
+        // blocked by text.
         d.set_topics(&topics(&["c", "a", "d", "e", "f", "b"]));
-        assert_eq!(picked(&mut d, &mut t, 3), ["d", "e", "f"]);
-        // Wrapping round: b is blocked by its own recent use, c is blocked, a
-        // is the first topic not among the last five (b c d e f).
-        assert_eq!(picked(&mut d, &mut t, 1), ["a"]);
+        let next = picked(&mut d, &mut t, 3);
+        for pick in &next {
+            assert!(!first.contains(pick), "{pick} was used in the last 3");
+        }
         // The same list saved again changes nothing (no restart).
-        let before = d.topic_cursor;
+        let before = d.topic_order.clone();
         d.set_topics(&topics(&["c", "a", "d", "e", "f", "b"]));
-        assert_eq!(d.topic_cursor, before);
+        assert_eq!(d.topic_order, before);
     }
 
     #[test]
-    fn short_lists_use_a_window_of_len_minus_one() {
+    fn short_lists_use_a_window_of_len_over_two() {
         let mut one = director();
         one.set_topics(&topics(&["a"]));
         let mut t = 45 * SEC;
@@ -1350,14 +1423,27 @@ mod tests {
         let mut two = director();
         two.set_topics(&topics(&["a", "b"]));
         let mut t = 45 * SEC;
-        assert_eq!(picked(&mut two, &mut t, 4), ["a", "b", "a", "b"]);
-        // The window never exceeds TOPIC_RECENT_MAX: with a long list the
-        // ring holds five and no more.
+        let picks = picked(&mut two, &mut t, 6);
+        assert!(picks.windows(2).all(|pair| pair[0] != pair[1]), "{picks:?}");
+        // The ring never exceeds TOPIC_RECENT_MAX.
         let mut long = director();
-        long.set_topics(&topics(&["a", "b", "c", "d", "e", "f", "g", "h"]));
+        long.set_topics(&numbered(8));
         let mut t = 45 * SEC;
         let _ = picked(&mut long, &mut t, 40);
         assert!(long.recent_topics.len() <= TOPIC_RECENT_MAX);
+    }
+
+    #[test]
+    fn no_initiative_prompt_frames_the_stream_as_quiet() {
+        for kind in [
+            InitiativeKind::AudienceQuestion,
+            InitiativeKind::IdleObservation,
+            InitiativeKind::RevisitTopic,
+        ] {
+            let text = input_text(kind);
+            assert!(!text.contains("静か") && !text.contains("静け"), "{text}");
+            assert!(text.len() <= MAX_THINKING_TEXT_BYTES);
+        }
     }
 
     #[test]
@@ -1393,8 +1479,15 @@ mod tests {
         d.set_topics(&many);
         assert_eq!(d.topic_count(), aivtuber_domain::MAX_TOPICS);
         let mut t = 45 * SEC;
-        assert_eq!(picked(&mut d, &mut t, 2), ["t0", "t1"]);
+        let first = picked(&mut d, &mut t, 2);
+        assert_ne!(first[0], first[1]);
+        assert!(first.iter().all(|pick| {
+            pick.strip_prefix('t')
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| n < aivtuber_domain::MAX_TOPICS)
+        }));
         d.clear();
+        assert!(d.topic_order.is_empty());
         assert!(d.recent_topics.is_empty());
         assert_eq!(d.topic_count(), aivtuber_domain::MAX_TOPICS);
     }

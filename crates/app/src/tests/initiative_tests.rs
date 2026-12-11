@@ -1084,10 +1084,12 @@ mod topics {
             "新しい話題\n別の話題"
         );
         run_initiative(&mut rig, 1);
-        assert_eq!(
+        // A new list starts a fresh pass, so the pick is one of its topics
+        // (which one is the permutation's choice, not list order).
+        assert!(matches!(
             topic_of(&initiative_requests(&rig.thinking)[1]),
-            Some("新しい話題")
-        );
+            Some("新しい話題" | "別の話題")
+        ));
 
         let got = act(&mut rig, &ingress, "topics.get", None);
         assert!(got.ok);
