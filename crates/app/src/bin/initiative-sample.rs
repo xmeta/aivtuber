@@ -117,6 +117,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
     for i in 0..args.count {
         let inputs = InitiativeInputs {
             now_ms,
+            viewer_connected: true,
             ..InitiativeInputs::default()
         };
         let Decision::Fire {
