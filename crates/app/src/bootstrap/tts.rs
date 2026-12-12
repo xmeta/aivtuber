@@ -3,7 +3,7 @@ use aivtuber_adapters::speech_tts::pins::VOICE_LICENCE_NOTICE;
 use aivtuber_adapters::speech_tts::supervisor::TtsSidecar;
 use aivtuber_app::{
     AivisBridge, AivisSettings, CompositionProfile, IrodoriBridge, IrodoriSettings,
-    TtsSidecarSettings, VoicevoxBridge, VoicevoxSettings,
+    SpeechCppBridge, SpeechCppSettings, TtsSidecarSettings, VoicevoxBridge, VoicevoxSettings,
 };
 use std::error::Error;
 use std::path::PathBuf;
@@ -179,6 +179,29 @@ pub(crate) fn start_irodori_bridge(
         return Ok(None);
     };
     let bridge = IrodoriBridge::start(settings, audio_root, pack_root)?;
+    for line in bridge.startup_lines() {
+        eprintln!("{line}");
+    }
+    Ok(Some(bridge))
+}
+
+/// `AIVTUBER_TTS_BACKEND=speech-cpp` (off by default): validate the settings,
+/// start the in-process bridge and the supervised `speech worker` child,
+/// which loads the model in the background. Misconfiguration is a startup
+/// error; a missing or failing speech.cpp install is not (replies fall back
+/// visibly and the next one retries).
+pub(crate) fn start_speechcpp_bridge(
+    profile: CompositionProfile,
+    audio_root: &std::path::Path,
+    pack_root: &std::path::Path,
+) -> Result<Option<SpeechCppBridge>, Box<dyn Error>> {
+    let generative = env_bool("AIVTUBER_GENERATIVE_ENABLED", false)?;
+    let Some(settings) =
+        SpeechCppSettings::resolve(&|name| env_optional(name), profile, generative)?
+    else {
+        return Ok(None);
+    };
+    let bridge = SpeechCppBridge::start(settings, audio_root, pack_root)?;
     for line in bridge.startup_lines() {
         eprintln!("{line}");
     }

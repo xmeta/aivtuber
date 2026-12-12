@@ -53,6 +53,7 @@ mod speech_floor;
 pub mod speech_input;
 mod speech_resynthesis;
 mod speech_sidecar;
+mod speechcpp_bridge;
 mod support_bundle;
 mod task_plane;
 mod thinking_meter;
@@ -148,6 +149,7 @@ pub use speech_input::{
     SpeechInputController, SpeechInputError, SpeechInputStateName, SpeechInputStatus,
 };
 pub use speech_sidecar::*;
+pub use speechcpp_bridge::*;
 pub use support_bundle::*;
 pub use task_plane::*;
 pub use thinking_meter::{

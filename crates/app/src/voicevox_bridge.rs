@@ -63,7 +63,7 @@ impl std::fmt::Display for VoicevoxSettingsError {
         match self {
             Self::UnknownBackend(value) => write!(
                 f,
-                "{TTS_BACKEND_VAR} must be voicevox, aivis-cloud, irodori or http (got {value:?})"
+                "{TTS_BACKEND_VAR} must be voicevox, aivis-cloud, irodori, speech-cpp or http (got {value:?})"
             ),
             Self::NotLocalProfile => write!(
                 f,
@@ -138,6 +138,10 @@ impl VoicevoxSettings {
             Some(name) if crate::aivis_bridge::is_aivis_backend_name(name) => return Ok(None),
             // Another in-process backend (issue #411) owns this selection.
             Some(name) if crate::irodori_bridge::is_irodori_backend_name(name) => return Ok(None),
+            // The speech.cpp worker backend owns this selection.
+            Some(name) if crate::speechcpp_bridge::is_speechcpp_backend_name(name) => {
+                return Ok(None);
+            }
             Some("voicevox") => {}
             Some(other) => return Err(VoicevoxSettingsError::UnknownBackend(other.to_owned())),
         }

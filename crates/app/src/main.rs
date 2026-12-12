@@ -95,6 +95,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let aivis_bridge = start_aivis_bridge(profile, &audio_root, &pack_root)?;
     // #411: optional experimental Irodori-TTS backend (operator-run server, loopback).
     let irodori_bridge = start_irodori_bridge(profile, &audio_root, &pack_root)?;
+    // Optional speech.cpp worker backend (Irodori-TTS v5, CPU or Vulkan, Windows included).
+    let speechcpp_bridge = start_speechcpp_bridge(profile, &audio_root, &pack_root)?;
     // #220 S2b: optional supervised local TTS sidecar (local and hybrid profiles only).
     let mut tts_sidecar = start_tts_sidecar(profile, &audio_root, &pack_root)?;
     // #404: the operator's character sheet, read once and bounded. Unset = no
@@ -125,6 +127,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             voicevox: voicevox_bridge.as_ref(),
             aivis: aivis_bridge.as_ref(),
             irodori: irodori_bridge.as_ref(),
+            speechcpp: speechcpp_bridge.as_ref(),
             audio_root: &audio_root,
             pack_root: &pack_root,
         },

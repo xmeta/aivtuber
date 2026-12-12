@@ -34,6 +34,9 @@
 //!   operator-run official Irodori-TTS-Server on loopback (experimental, GPU),
 //!   behind this same server and wire contract, with a pinned seed and no
 //!   reference audio.
+//! * `speech_cpp` is an optional fifth [`Synthesizer`]: Irodori-TTS through a
+//!   supervised, operator-installed speech.cpp `speech worker` child (CPU or
+//!   Vulkan/Metal, Windows included), with the same anchor-voice rule.
 //! * Nothing is downloaded at build or run time; the model files and the engine
 //!   libraries must match SHA-256 pins ([`pins`], `speech_stt::pins`).
 
@@ -48,6 +51,7 @@ pub mod runner;
 pub mod server;
 #[cfg(feature = "sherpa-tts")]
 pub mod sherpa;
+pub mod speech_cpp;
 pub mod supervisor;
 pub mod voicevox;
 pub mod voicevox_fake;
