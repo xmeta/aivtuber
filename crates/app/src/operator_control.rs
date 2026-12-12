@@ -806,6 +806,12 @@ fn is_initiative_action(action: &str) -> bool {
     matches!(action, "initiative.enable" | "initiative.disable")
 }
 
+/// "Speak about this topic now" (#595), under the same `initiative.control`.
+/// Panel only: the TCP operator endpoint does not accept it.
+fn is_initiative_speak_action(action: &str) -> bool {
+    action == "initiative.speak_topic"
+}
+
 /// The session log actions (#463), all under `session_log.control`. The
 /// operator endpoint (`aivtuberctl`) and the panel may send all three.
 fn is_session_log_action(action: &str) -> bool {
@@ -858,6 +864,7 @@ pub fn apply_operator_action<R: RoutePlanner>(
         && !is_persona_action(action)
         && !is_topics_action(action)
         && !is_initiative_action(action)
+        && !is_initiative_speak_action(action)
         && !is_session_log_action(action)
         && !is_memory_seed_action(action)
     {
@@ -947,7 +954,7 @@ fn apply_with_presented_secret<R: RoutePlanner>(
         "speech_input.control".to_owned()
     } else if is_persona_action(action) || is_topics_action(action) {
         "persona.configure".to_owned()
-    } else if is_initiative_action(action) {
+    } else if is_initiative_action(action) || is_initiative_speak_action(action) {
         "initiative.control".to_owned()
     } else if is_session_log_action(action) {
         "session_log.control".to_owned()
@@ -1131,6 +1138,28 @@ fn apply_with_presented_secret<R: RoutePlanner>(
         // The detail is a fixed phrase (never a path), so the audit record
         // carries the action and its outcome only.
         return match app.configure_session_log(command.authority(), action) {
+            Ok(detail) => {
+                app.audit_operator_action(&request_id, action, &detail, true);
+                OperatorResponse {
+                    request_id,
+                    ok: true,
+                    detail,
+                    status: None,
+                    memory_export: None,
+                    persona: None,
+                    panel_url: None,
+                }
+            }
+            Err(detail) => {
+                app.audit_operator_action(&request_id, action, &detail, false);
+                rejection(&request_id, &detail)
+            }
+        };
+    }
+
+    if is_initiative_speak_action(action) {
+        // The argument is a position, never text; the detail names `#N` only.
+        return match app.speak_topic_now(command.authority(), argument, now_ms, now_ms) {
             Ok(detail) => {
                 app.audit_operator_action(&request_id, action, &detail, true);
                 OperatorResponse {

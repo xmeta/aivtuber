@@ -102,6 +102,9 @@ const INGRESS_QUEUE: usize = 4;
 const AVATAR_QUEUE: usize = 4;
 const SPEECH_INPUT_QUEUE: usize = 4;
 const INITIATIVE_QUEUE: usize = 4;
+/// "Speak about this topic now" (#595): one request waits at most; a second
+/// arriving before the runtime took the first is refused as busy.
+const TOPIC_SPEAK_QUEUE: usize = 1;
 const SESSION_LOG_QUEUE: usize = 4;
 const PERSONA_QUEUE: usize = 4;
 const MEMORY_SEED_QUEUE: usize = 4;
@@ -123,7 +126,7 @@ pub const MAX_PANEL_KEY_CHARS: usize = 256;
 /// One model search may take this long, end to end.
 const SEARCH_DEADLINE: Duration = Duration::from_secs(6);
 /// Every state-changing endpoint (all are `POST`).
-const STATE_CHANGING: [&str; 30] = [
+const STATE_CHANGING: [&str; 31] = [
     "/api/chat",
     "/api/stop",
     "/api/mute",
@@ -144,6 +147,7 @@ const STATE_CHANGING: [&str; 30] = [
     "/api/avatar/discard",
     "/api/speech-input",
     "/api/initiative",
+    "/api/topics/speak",
     "/api/session-log",
     "/api/session-log/delete",
     "/api/persona/set",
@@ -285,6 +289,12 @@ pub enum PanelRequest {
     Initiative {
         enabled: bool,
     },
+    /// Speak about the topic at this position of the live list now (#595).
+    /// Only a position: the text never leaves the runtime's own list, and the
+    /// composition thread decides whether the performer can speak now.
+    TopicSpeak {
+        index: usize,
+    },
     /// Save the conversation to a local file, or not (#463). Only the wish:
     /// the composition thread decides whether the log is composed.
     SessionLog {
@@ -410,6 +420,7 @@ struct Shared {
     avatar_tx: SyncSender<PanelCommand>,
     speech_input_tx: SyncSender<PanelCommand>,
     initiative_tx: SyncSender<PanelCommand>,
+    topic_speak_tx: SyncSender<PanelCommand>,
     session_log_tx: SyncSender<PanelCommand>,
     persona_tx: SyncSender<PanelCommand>,
     memory_seed_tx: SyncSender<PanelCommand>,
@@ -451,6 +462,7 @@ pub struct PanelInbox {
     avatar_rx: Mutex<Receiver<PanelCommand>>,
     speech_input_rx: Mutex<Receiver<PanelCommand>>,
     initiative_rx: Mutex<Receiver<PanelCommand>>,
+    topic_speak_rx: Mutex<Receiver<PanelCommand>>,
     session_log_rx: Mutex<Receiver<PanelCommand>>,
     persona_rx: Mutex<Receiver<PanelCommand>>,
     memory_seed_rx: Mutex<Receiver<PanelCommand>>,
@@ -516,6 +528,18 @@ impl PanelInbox {
     /// can never sit in front of a stop or a mute.
     pub fn drain_initiative(&self, max: usize) -> Vec<PanelCommand> {
         self.initiative_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_iter()
+            .take(max)
+            .collect()
+    }
+
+    /// "Speak about this topic now" requests (#595). Their own queue of one,
+    /// so they can never sit in front of a stop or a mute, and a second one
+    /// is refused until the runtime has taken the first.
+    pub fn drain_topic_speak(&self, max: usize) -> Vec<PanelCommand> {
+        self.topic_speak_rx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_iter()
@@ -647,6 +671,7 @@ impl LocalPanelServer {
         let (avatar_tx, avatar_rx) = sync_channel(AVATAR_QUEUE);
         let (speech_input_tx, speech_input_rx) = sync_channel(SPEECH_INPUT_QUEUE);
         let (initiative_tx, initiative_rx) = sync_channel(INITIATIVE_QUEUE);
+        let (topic_speak_tx, topic_speak_rx) = sync_channel(TOPIC_SPEAK_QUEUE);
         let (session_log_tx, session_log_rx) = sync_channel(SESSION_LOG_QUEUE);
         let (persona_tx, persona_rx) = sync_channel(PERSONA_QUEUE);
         let (memory_seed_tx, memory_seed_rx) = sync_channel(MEMORY_SEED_QUEUE);
@@ -667,6 +692,7 @@ impl LocalPanelServer {
             avatar_tx,
             speech_input_tx,
             initiative_tx,
+            topic_speak_tx,
             session_log_tx,
             persona_tx,
             memory_seed_tx,
@@ -693,6 +719,7 @@ impl LocalPanelServer {
             avatar_rx: Mutex::new(avatar_rx),
             speech_input_rx: Mutex::new(speech_input_rx),
             initiative_rx: Mutex::new(initiative_rx),
+            topic_speak_rx: Mutex::new(topic_speak_rx),
             session_log_rx: Mutex::new(session_log_rx),
             persona_rx: Mutex::new(persona_rx),
             memory_seed_rx: Mutex::new(memory_seed_rx),
@@ -1050,6 +1077,13 @@ fn route(
                 return json(status, false, detail);
             }
         },
+        "/api/topics/speak" => match topic_speak_body(&body) {
+            Ok(index) => (PanelRequest::TopicSpeak { index }, &shared.topic_speak_tx),
+            Err((status, detail)) => {
+                shared.count(&shared.counters.rejected_request);
+                return json(status, false, detail);
+            }
+        },
         "/api/session-log" => match speech_input_body(&body) {
             // The same strict `{"enabled": boolean}` as the other switches.
             Ok(enabled) => (PanelRequest::SessionLog { enabled }, &shared.session_log_tx),
@@ -1187,6 +1221,21 @@ fn speech_input_body(body: &[u8]) -> Result<bool, (&'static str, &'static str)> 
     serde_json::from_slice::<Body>(body)
         .map(|parsed| parsed.enabled)
         .map_err(|_| ("400 Bad Request", "expected {\"enabled\": boolean}"))
+}
+
+/// Parses `{"index": n}` and nothing else (#595): a non-negative integer
+/// position in the topic list, no text. The runtime refuses a position the
+/// live list does not have; this only bounds the number so nothing absurd is
+/// forwarded.
+fn topic_speak_body(body: &[u8]) -> Result<usize, (&'static str, &'static str)> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        index: u16,
+    }
+    serde_json::from_slice::<Body>(body)
+        .map(|parsed| usize::from(parsed.index))
+        .map_err(|_| ("400 Bad Request", "expected {\"index\": number}"))
 }
 
 /// The seed document of `memory-seed.set` (#402): the body as UTF-8 text that

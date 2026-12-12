@@ -35,7 +35,12 @@ import {
   personaGetBody,
   topicsGetBody,
   topicsResultText,
+  topicLines,
   topicsSetBody,
+  topicSpeakBody,
+  topicSpeakResultText,
+  topicSpeakRows,
+  TOPIC_SPEAK_LABEL,
   topicsTextFrom,
   topicsView,
   personaResultText,
@@ -542,6 +547,9 @@ async function savePersona(): Promise<void> {
 let topicsLoaded = false;
 let topicsTried = false;
 let topicsBusy = false;
+/** The list as the host last held it (read on load); the speak buttons send positions in it. */
+let topicsSaved: string[] = [];
+let topicSpeakBusy = false;
 
 function renderTopics(): void {
   const field = $<HTMLTextAreaElement>("topics-text");
@@ -567,8 +575,43 @@ function renderTopics(): void {
   counter.textContent = view.problem === null ? view.counterText : `${view.counterText} · ${view.problem}`;
   counter.className = view.health === "warn" ? "error" : "hint";
   $("topics-summary").textContent = view.summary;
+  renderSavedTopics();
   $<HTMLButtonElement>("topics-save").disabled = connectionLost || topicsBusy || !view.canSave || !topicsLoaded;
   $<HTMLButtonElement>("topics-reload").disabled = connectionLost || topicsBusy;
+}
+
+function renderSavedTopics(): void {
+  const list = $("topics-saved");
+  list.replaceChildren();
+  for (const row of topicSpeakRows(topicsSaved)) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = TOPIC_SPEAK_LABEL;
+    button.disabled = connectionLost || topicSpeakBusy;
+    button.addEventListener("click", () => void speakTopic(row.index));
+    const label = document.createElement("span");
+    label.textContent = ` ${row.label} ${row.text}`;
+    item.append(button, label);
+    list.append(item);
+  }
+}
+
+async function speakTopic(index: number): Promise<void> {
+  topicSpeakBusy = true;
+  renderSavedTopics();
+  const out = $("topics-result");
+  try {
+    const { status, json } = await api("/api/topics/speak", { method: "POST", body: JSON.stringify(topicSpeakBody(index)) });
+    const body = (json ?? {}) as { ok?: boolean; detail?: string };
+    out.textContent = topicSpeakResultText(status === 200 && body.ok === true, body.detail, status);
+  } catch {
+    out.textContent = "話せませんでした(アプリに接続できません)";
+  } finally {
+    topicSpeakBusy = false;
+    void poll();
+    renderSavedTopics();
+  }
 }
 
 async function loadTopics(): Promise<void> {
@@ -580,6 +623,7 @@ async function loadTopics(): Promise<void> {
     const text = topicsTextFrom(json);
     if (status === 200 && body.ok === true && text !== null) {
       $<HTMLTextAreaElement>("topics-text").value = text;
+      topicsSaved = topicLines(text);
       topicsLoaded = true;
       out.textContent = "";
     } else {
@@ -601,7 +645,9 @@ async function saveTopics(): Promise<void> {
     const text = $<HTMLTextAreaElement>("topics-text").value;
     const { status, json } = await api("/api/topics/set", { method: "POST", body: JSON.stringify(topicsSetBody(text)) });
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
-    out.textContent = topicsResultText("save", status === 200 && body.ok === true, body.detail, status);
+    const saved = status === 200 && body.ok === true;
+    out.textContent = topicsResultText("save", saved, body.detail, status);
+    if (saved) topicsSaved = topicLines(text);
   } catch {
     out.textContent = "保存できませんでした(アプリに接続できません)";
   } finally {

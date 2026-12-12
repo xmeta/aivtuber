@@ -307,6 +307,7 @@ impl PanelService {
                 | PanelRequest::SpeechInputDevice(_)
                 | PanelRequest::SpeechInputDuplex { .. }
                 | PanelRequest::Initiative { .. }
+                | PanelRequest::TopicSpeak { .. }
                 | PanelRequest::SessionLog { .. }
                 | PanelRequest::SessionLogDelete
                 | PanelRequest::PersonaSet(_)
@@ -465,6 +466,34 @@ impl PanelService {
             eprintln!(
                 "panel: {action} ok={} detail={:?}",
                 response.ok, response.detail
+            );
+            command.respond(response.ok, response.detail);
+            changed = true;
+        }
+        // #595: "speak about this topic now", on its own queue of one. The
+        // argument is the position only; the line names it and the fixed
+        // detail, never the topic text.
+        for command in self.inbox.drain_topic_speak(INITIATIVE_PER_TICK) {
+            let PanelRequest::TopicSpeak { index } = &command.request else {
+                command.respond(false, "not a topic speak request");
+                continue;
+            };
+            let argument = index.to_string();
+            self.control_seq += 1;
+            let response = apply_operator_action(
+                &self.ingress,
+                app,
+                &format!("panel-ctl-{}", self.control_seq),
+                "initiative.speak_topic",
+                Some(&argument),
+                &self.control_secret.0,
+                now_ms,
+            );
+            eprintln!(
+                "panel: initiative.speak_topic topic=#{} ok={} detail={:?}",
+                index + 1,
+                response.ok,
+                response.detail
             );
             command.respond(response.ok, response.detail);
             changed = true;

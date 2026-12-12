@@ -227,6 +227,54 @@ where
         }
     }
 
+    /// The operator's "speak about this topic now" (#595, `initiative.speak_topic`).
+    /// `authority` must be the authenticated local ingress capability
+    /// (`initiative.control`, the same as the idle switch). `argument` is the
+    /// topic's position in the live list (0-based), never its text: the text
+    /// comes from the director's own list, so no new text path reaches
+    /// Thinking. The request is decided here, synchronously, by the same
+    /// director that decides the idle initiative (see
+    /// [`InitiativeDirector::speak_topic_now`]); a refusal names a fixed
+    /// reason and changes nothing. Works with the idle switch off. Details
+    /// carry the position (`#N`) only.
+    pub fn speak_topic_now(
+        &mut self,
+        authority: &AuthenticatedControl,
+        argument: Option<&str>,
+        now_ms: u64,
+        seed: u64,
+    ) -> Result<String, String> {
+        if !authority.has_capability(aivtuber_domain::Capability::InitiativeControl) {
+            return Err("initiative control is not authorized".to_owned());
+        }
+        if self.initiative.is_none() {
+            return Err("initiative is not configured".to_owned());
+        }
+        let Some(index) = argument.and_then(|text| text.parse::<usize>().ok()) else {
+            return Err("not a topic position".to_owned());
+        };
+        // An initiative that already ended is closed out first, so a request
+        // right after one is not refused for a stale pending flag.
+        self.settle_initiative(now_ms);
+        let inputs = self.initiative_inputs(now_ms);
+        let decision = match self.initiative.as_mut() {
+            Some(director) => director.speak_topic_now(index, &inputs),
+            None => return Err("initiative is not configured".to_owned()),
+        };
+        match decision {
+            Ok(Decision::Fire {
+                event_id,
+                kind,
+                topic,
+            }) => {
+                self.start_initiative(&event_id, kind, topic, now_ms, seed);
+                Ok(format!("speaking about topic #{}", index + 1))
+            }
+            Ok(_) => Err("no initiative was started".to_owned()),
+            Err(refusal) => Err(format!("not speaking: {}", refusal.reason())),
+        }
+    }
+
     /// Loop hook for the daemon: close out a finished initiative, then let the
     /// director decide whether the performer should speak now. A no-op unless
     /// composed. Call it after the content services and before `tick`, so

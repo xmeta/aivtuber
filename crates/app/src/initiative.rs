@@ -223,6 +223,31 @@ impl Suppression {
     }
 }
 
+/// Why an operator's "speak this topic now" request (#595) was refused. The
+/// names are the fixed phrases the operator sees; none carries topic text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeakRefusal {
+    Muted,
+    Pending,
+    OperatorStopped,
+    Busy,
+    NoSuchTopic,
+    Budget,
+}
+
+impl SpeakRefusal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Muted => "the performer is muted",
+            Self::Pending => "an initiative is already in progress",
+            Self::OperatorStopped => "the performer was stopped a moment ago",
+            Self::Busy => "the performer is busy",
+            Self::NoSuchTopic => "no topic at that position",
+            Self::Budget => "the initiative budget is used up for now",
+        }
+    }
+}
+
 /// What preempted a pending initiative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preemption {
@@ -513,6 +538,78 @@ impl InitiativeDirector {
         self.last_suppression = None;
         let kind = self.select_kind();
         let topic = self.select_topic();
+        // A replacement is a fire the normal gap would still have refused.
+        let replacement = self.refire_from_ms.take().is_some() && !self.gap_elapsed(now);
+        self.begin(now, kind, topic, replacement)
+    }
+
+    /// The operator asked for the topic at `index` now (#595). It is one
+    /// ordinary initiative: the same busy gates (mute, the stop hold, the
+    /// floor, speech, generation, queued or deferred chat) and the same
+    /// single-pending rule apply, and it is charged like any other (the
+    /// budget window, the last-fired time the next idle initiative waits
+    /// from, the used-topic ring and the rotation pass, the counters, the
+    /// decision log). The operator's explicit choice replaces only the idle
+    /// clock, the enabled switch, the settle time and the minimum gap, which
+    /// exist to pace the performer's own initiative.
+    pub fn speak_topic_now(
+        &mut self,
+        index: usize,
+        inputs: &InitiativeInputs,
+    ) -> Result<Decision, SpeakRefusal> {
+        let now = inputs.now_ms;
+        if inputs.muted {
+            return Err(SpeakRefusal::Muted);
+        }
+        if self.pending.is_some() {
+            return Err(SpeakRefusal::Pending);
+        }
+        if self.stop_hold_until_ms.is_some_and(|until| now < until) {
+            return Err(SpeakRefusal::OperatorStopped);
+        }
+        if inputs.floor_held
+            || inputs.speaking
+            || inputs.generating
+            || inputs.content_queued
+            || inputs.deferred_pending
+        {
+            return Err(SpeakRefusal::Busy);
+        }
+        let Some(text) = self.topics.get(index).cloned() else {
+            return Err(SpeakRefusal::NoSuchTopic);
+        };
+        // The same ceiling the idle path honours; the gap is not applied.
+        while self
+            .window
+            .front()
+            .is_some_and(|first| now.saturating_sub(*first) >= WINDOW_MS)
+        {
+            self.window.pop_front();
+        }
+        if self.window.len() >= WINDOW_MAX {
+            return Err(SpeakRefusal::Budget);
+        }
+        let kind = self.select_kind();
+        // Charge the rotation: the topic leaves this pass and joins the ring.
+        self.topic_order.retain(|candidate| *candidate != index);
+        if self.recent_topics.len() == TOPIC_RECENT_MAX {
+            self.recent_topics.pop_front();
+        }
+        self.recent_topics.push_back(text.clone());
+        // An operator request supersedes a granted early re-fire.
+        self.refire_from_ms = None;
+        self.last_suppression = None;
+        Ok(self.begin(now, kind, Some(TopicPick { index, text }), false))
+    }
+
+    /// Charge and record one firing; the host must report its end.
+    fn begin(
+        &mut self,
+        now: u64,
+        kind: InitiativeKind,
+        topic: Option<TopicPick>,
+        replacement: bool,
+    ) -> Decision {
         match topic {
             Some(_) => {
                 self.metrics.topics_used = self.metrics.topics_used.saturating_add(1);
@@ -521,8 +618,6 @@ impl InitiativeDirector {
                 self.metrics.without_topic = self.metrics.without_topic.saturating_add(1);
             }
         }
-        // A replacement is a fire the normal gap would still have refused.
-        let replacement = self.refire_from_ms.take().is_some() && !self.gap_elapsed(now);
         self.window.push_back(now);
         self.last_fired_ms = Some(now);
         self.metrics.fired = self.metrics.fired.saturating_add(1);

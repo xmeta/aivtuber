@@ -254,9 +254,10 @@ fn capability_for_action(action: &str) -> Option<Capability> {
         "persona.configure" | "persona.set" | "persona.get" | "topics.set" | "topics.get" => {
             Some(Capability::PersonaConfigure)
         }
-        "initiative.control" | "initiative.enable" | "initiative.disable" => {
-            Some(Capability::InitiativeControl)
-        }
+        "initiative.control"
+        | "initiative.enable"
+        | "initiative.disable"
+        | "initiative.speak_topic" => Some(Capability::InitiativeControl),
         "session_log.control"
         | "session_log.enable"
         | "session_log.disable"

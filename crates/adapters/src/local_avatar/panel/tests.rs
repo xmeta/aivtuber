@@ -909,6 +909,59 @@ fn initiative_requests_are_authenticated_same_origin_strict_and_on_their_own_que
     assert!(f.inbox.drain_chat(8).is_empty());
 }
 
+// ---- speak a chosen topic now (#595) ----
+
+#[test]
+fn topic_speak_is_authenticated_index_only_and_waits_in_a_queue_of_one() {
+    let f = fixture();
+    let good = good(&f);
+    let path = "/api/topics/speak";
+    let body = "{\"index\":2}";
+    let mut foreign = with(&good, "origin");
+    foreign.push(("Origin", "http://evil.example"));
+    assert_eq!(post(&f, path, &foreign, body).status, 403);
+    assert_eq!(
+        post(&f, path, &with(&good, "x-panel-token"), body).status,
+        401
+    );
+    assert_eq!(get(&f, path, "").status, 405);
+    let headers = with(&good, "none");
+    for bad in [
+        "",
+        "{}",
+        "{\"index\":\"2\"}",
+        "{\"index\":-1}",
+        "{\"index\":1.5}",
+        "{\"index\":70000}",
+        "{\"index\":1,\"text\":\"say this\"}",
+        "{\"text\":\"say this\"}",
+    ] {
+        assert_eq!(post(&f, path, &headers, bad).status, 400, "{bad:?}");
+    }
+    assert!(
+        f.inbox.drain_topic_speak(8).is_empty(),
+        "nothing got through"
+    );
+    thread::scope(|s| {
+        let first = s.spawn(|| post(&f, path, &headers, body));
+        thread::sleep(Duration::from_millis(300));
+        // One request waits at most: a second is refused until it is taken.
+        let second = post(&f, path, &headers, "{\"index\":0}");
+        assert_eq!(second.status, 503, "{}", second.body);
+        let commands = f.inbox.drain_topic_speak(4);
+        assert_eq!(commands.len(), 1);
+        let command = commands.into_iter().next().unwrap();
+        assert_eq!(command.request, PanelRequest::TopicSpeak { index: 2 });
+        command.respond(true, "ok");
+        assert_eq!(first.join().unwrap().status, 200);
+    });
+    // Never in the stop/mute, initiative switch, persona or chat queues.
+    assert!(f.inbox.drain_control(8).is_empty());
+    assert!(f.inbox.drain_initiative(8).is_empty());
+    assert!(f.inbox.drain_persona(8).is_empty());
+    assert!(f.inbox.drain_chat(8).is_empty());
+}
+
 // ---- session conversation log (#463) ----
 
 #[test]
