@@ -96,6 +96,10 @@ name = "local-tts-sidecar-double"
 path = "src/bin/local-tts-sidecar-double.rs"
 
 [[bin]]
+name = "speech-cpp-worker-double"
+path = "src/bin/speech-cpp-worker-double.rs"
+
+[[bin]]
 name = "twitch-chat-ingress"
 path = "src/bin/twitch-chat-ingress.rs"
 

@@ -60,6 +60,7 @@ pub(crate) struct TtsBackends<'a> {
     pub(crate) voicevox: Option<&'a VoicevoxBridge>,
     pub(crate) aivis: Option<&'a AivisBridge>,
     pub(crate) irodori: Option<&'a IrodoriBridge>,
+    pub(crate) speechcpp: Option<&'a aivtuber_app::SpeechCppBridge>,
     pub(crate) audio_root: &'a std::path::Path,
     pub(crate) pack_root: &'a std::path::Path,
 }
@@ -76,6 +77,7 @@ pub(crate) fn build_generative_runtime(
         voicevox,
         aivis,
         irodori,
+        speechcpp,
         audio_root,
         pack_root,
     } = backends;
@@ -133,11 +135,12 @@ pub(crate) fn build_generative_runtime(
     )?;
     // The bridge endpoint is loopback either way; the Aivis Cloud egress is
     // inside the bridge, not a provider endpoint the profile check sees.
-    let tts_endpoint = match (voicevox, aivis, irodori) {
-        (Some(bridge), _, _) => bridge.tts_endpoint().to_owned(),
-        (None, Some(bridge), _) => bridge.tts_endpoint().to_owned(),
-        (None, None, Some(bridge)) => bridge.tts_endpoint().to_owned(),
-        (None, None, None) => required_env("AIVTUBER_TTS_ENDPOINT")?,
+    let tts_endpoint = match (voicevox, aivis, irodori, speechcpp) {
+        (Some(bridge), _, _, _) => bridge.tts_endpoint().to_owned(),
+        (None, Some(bridge), _, _) => bridge.tts_endpoint().to_owned(),
+        (None, None, Some(bridge), _) => bridge.tts_endpoint().to_owned(),
+        (None, None, None, Some(bridge)) => bridge.tts_endpoint().to_owned(),
+        (None, None, None, None) => required_env("AIVTUBER_TTS_ENDPOINT")?,
     };
     // Per-role egress policy (#364). The local stack's non-Thinking roles are
     // loopback-only; Thinking is loopback-only under `local` and may go to an
@@ -278,6 +281,12 @@ pub(crate) fn build_generative_runtime(
             Some(bridge.settings().model_alias()),
             None,
         )
+    } else if let Some(bridge) = speechcpp {
+        (
+            aivtuber_adapters::speech_tts::speech_cpp::BACKEND_NAME,
+            Some(bridge.settings().model_alias()),
+            None,
+        )
     } else {
         ("normalized-http-tts", None, None)
     };
@@ -365,7 +374,7 @@ pub(crate) fn build_generative_runtime(
     let preview_slot = PreviewSlot::default();
     let voice_controller = build_voice_controller(
         profile,
-        voicevox.is_some() || aivis.is_some() || irodori.is_some(),
+        voicevox.is_some() || aivis.is_some() || irodori.is_some() || speechcpp.is_some(),
         &tts,
         &voice_bypass,
         &preview_slot,
