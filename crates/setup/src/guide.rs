@@ -40,6 +40,34 @@ pub struct Cancelled;
 pub enum Outcome {
     Proceed(Profile),
     Declined,
+    /// The OpenRouter profile was picked but its env file is already there:
+    /// `hybrid` never overwrites it without `--force`, so asking for a
+    /// confirmation (and then a key) would only end in an error.
+    AlreadySetUp(Profile),
+}
+
+/// Which default env files already sit beside this program: the same paths
+/// `local`, `hybrid` and `start` use when `--env-file` is not given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Existing {
+    pub local: bool,
+    pub hybrid: bool,
+}
+
+impl Existing {
+    const fn has(self, profile: Profile) -> bool {
+        match profile {
+            Profile::Local => self.local,
+            Profile::OpenRouter => self.hybrid,
+        }
+    }
+
+    const fn other(self, profile: Profile) -> bool {
+        match profile {
+            Profile::Local => self.hybrid,
+            Profile::OpenRouter => self.local,
+        }
+    }
 }
 
 /// Terminal interaction, kept narrow so tests can script it.
@@ -100,11 +128,55 @@ pub fn confirm_text(profile: Profile, key_in_environment: bool) -> String {
     }
 }
 
+/// Shown before the selector when an env file already exists: the person who
+/// runs the program again most likely wants to start it, not set it up.
+pub const ALREADY_SET_UP: &str = "セットアップ済みの構成があります。起動は `aivtuber-setup start` です。/ A profile is already set up; start it with `aivtuber-setup start`.";
+
+/// Shown before the selector instead of [`ALREADY_SET_UP`] when both env
+/// files exist: `start` then refuses to guess (`start::default_env_file`).
+pub const BOTH_SET_UP: &str = "ローカルとOpenRouterの両方の構成ファイルがあります。起動は `aivtuber-setup start --env-file <ファイル>` でどちらかを指定してください。/ Both the local and the OpenRouter env files exist; start one with `aivtuber-setup start --env-file <file>`.";
+
+/// Shown when OpenRouter is picked and `hybrid-profile.env` exists.
+pub const HYBRID_EXISTS: &str = "OpenRouter構成はセットアップ済みです（hybrid-profile.env があります）。起動は `aivtuber-setup start`、作り直すときは `aivtuber-setup hybrid --force` です（新しい秘密値とAPIキーで書き直します）。/ The OpenRouter profile is already set up (hybrid-profile.env exists). Start it with `aivtuber-setup start`; to recreate it, run `aivtuber-setup hybrid --force` (new secrets and a new key).";
+
+/// Shown when Local is picked and `local-profile.env` exists.
+pub const LOCAL_EXISTS: &str = "ローカル構成はセットアップ済みです。もう一度実行すると、ダウンロード済みのファイルを確認し、足りないものだけ取得します。local-profile.env はそのまま残します。/ The local profile is already set up. Running it again verifies what is on disk, fetches only what is missing and keeps local-profile.env.";
+
+/// Shown when the other profile's env file exists: `start` refuses to guess
+/// between two env files (`start::default_env_file`).
+pub const BOTH_PROFILES: &str = "もう一方の構成ファイルもあるため、起動時は `aivtuber-setup start --env-file <ファイル>` でどちらかを指定してください。/ The other profile's env file exists too, so `start` will need `--env-file <file>` to say which one to start.";
+
 /// Ask, then decide. Refusal returns [`Outcome::Declined`] and nothing else is
-/// asked; cancellation at any prompt returns [`Cancelled`].
-pub fn decide(p: &mut dyn Prompter, key_in_environment: bool) -> Result<Outcome, Cancelled> {
+/// asked; cancellation at any prompt returns [`Cancelled`]. Picking OpenRouter
+/// when its env file exists returns [`Outcome::AlreadySetUp`] without a
+/// confirmation, so no key is asked for that would be thrown away.
+pub fn decide(
+    p: &mut dyn Prompter,
+    key_in_environment: bool,
+    existing: Existing,
+) -> Result<Outcome, Cancelled> {
     p.note(INTRO);
+    if existing.local && existing.hybrid {
+        p.note(BOTH_SET_UP);
+    } else if existing.local || existing.hybrid {
+        p.note(ALREADY_SET_UP);
+    }
     let profile = p.select_profile()?;
+    if existing.has(profile) {
+        match profile {
+            Profile::OpenRouter => {
+                p.note(HYBRID_EXISTS);
+                if existing.other(profile) {
+                    p.note(BOTH_PROFILES);
+                }
+                return Ok(Outcome::AlreadySetUp(profile));
+            }
+            Profile::Local => p.note(LOCAL_EXISTS),
+        }
+    }
+    if existing.other(profile) {
+        p.note(BOTH_PROFILES);
+    }
     if p.confirm(profile, key_in_environment)? {
         Ok(Outcome::Proceed(profile))
     } else {
@@ -113,15 +185,18 @@ pub fn decide(p: &mut dyn Prompter, key_in_environment: bool) -> Result<Outcome,
 }
 
 /// Run the guide and, only on a confirmed choice, `provision`. Returns the
-/// process exit code: 0 on refusal (nothing provisioned), 130 on cancellation
+/// process exit code: 0 on refusal or an OpenRouter profile that is already
+/// set up (nothing provisioned), 130 on cancellation
 /// (nothing provisioned), otherwise whatever `provision` returns.
 pub fn run(
     p: &mut dyn Prompter,
     key_in_environment: bool,
+    existing: Existing,
     provision: impl FnOnce(Profile) -> i32,
 ) -> i32 {
-    match decide(p, key_in_environment) {
+    match decide(p, key_in_environment, existing) {
         Ok(Outcome::Proceed(profile)) => provision(profile),
+        Ok(Outcome::AlreadySetUp(_)) => 0,
         Ok(Outcome::Declined) => {
             p.note("セットアップを実行せずに終了しました。/ Nothing was set up.");
             0
@@ -266,7 +341,7 @@ mod tests {
         for (pick, expected) in [(Profile::Local, "local"), (Profile::OpenRouter, "hybrid")] {
             let mut p = Script::new(Ok(pick), Ok(true));
             let mut ran = Vec::new();
-            let code = run(&mut p, false, |profile| {
+            let code = run(&mut p, false, Existing::default(), |profile| {
                 ran.push(profile.subcommand());
                 0
             });
@@ -278,7 +353,7 @@ mod tests {
     fn refusal_exits_zero_and_provisions_nothing() {
         let mut p = Script::new(Ok(Profile::OpenRouter), Ok(false));
         let mut calls = 0;
-        let code = run(&mut p, false, |_| {
+        let code = run(&mut p, false, Existing::default(), |_| {
             calls += 1;
             0
         });
@@ -292,7 +367,7 @@ mod tests {
             Script::new(Ok(Profile::Local), Err(Cancelled)),
         ] {
             let mut calls = 0;
-            let code = run(&mut p, false, |_| {
+            let code = run(&mut p, false, Existing::default(), |_| {
                 calls += 1;
                 0
             });
@@ -301,20 +376,20 @@ mod tests {
         assert_eq!(EXIT_CANCELLED, 130);
         // Cancelling the selector asks no confirmation.
         let mut p = Script::new(Err(Cancelled), Ok(true));
-        let _ = run(&mut p, false, |_| 0);
+        let _ = run(&mut p, false, Existing::default(), |_| 0);
         assert!(p.asked_confirm.is_empty());
     }
 
     #[test]
     fn a_failing_provision_keeps_its_exit_code() {
         let mut p = Script::new(Ok(Profile::Local), Ok(true));
-        assert_eq!(run(&mut p, false, |_| 1), 1);
+        assert_eq!(run(&mut p, false, Existing::default(), |_| 1), 1);
     }
 
     #[test]
     fn the_confirmation_is_asked_for_the_chosen_profile_and_key_source() {
         let mut p = Script::new(Ok(Profile::OpenRouter), Ok(true));
-        let _ = decide(&mut p, true);
+        let _ = decide(&mut p, true, Existing::default());
         assert_eq!(p.asked_confirm, vec![(Profile::OpenRouter, true)]);
     }
 
@@ -344,6 +419,114 @@ mod tests {
         ] {
             assert!(
                 text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)),
+                "Japanese first: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_existing_openrouter_profile_asks_nothing_more_and_provisions_nothing() {
+        let existing = Existing {
+            local: false,
+            hybrid: true,
+        };
+        let mut p = Script::new(Ok(Profile::OpenRouter), Ok(true));
+        let mut calls = 0;
+        let code = run(&mut p, false, existing, |_| {
+            calls += 1;
+            0
+        });
+        assert_eq!((code, calls), (0, 0));
+        assert!(
+            p.asked_confirm.is_empty(),
+            "no confirmation, so no key prompt"
+        );
+        assert_eq!(p.notes[1], ALREADY_SET_UP);
+        assert!(p.notes.iter().any(|n| n == HYBRID_EXISTS));
+        assert!(HYBRID_EXISTS.contains("aivtuber-setup start"));
+        assert!(HYBRID_EXISTS.contains("hybrid --force"));
+    }
+
+    #[test]
+    fn an_existing_local_profile_is_verified_again_after_confirmation() {
+        let existing = Existing {
+            local: true,
+            hybrid: false,
+        };
+        let mut p = Script::new(Ok(Profile::Local), Ok(true));
+        let mut ran = Vec::new();
+        let code = run(&mut p, false, existing, |profile| {
+            ran.push(profile);
+            0
+        });
+        assert_eq!((code, ran), (0, vec![Profile::Local]));
+        assert_eq!(p.asked_confirm, vec![(Profile::Local, false)]);
+        assert!(p.notes.iter().any(|n| n == LOCAL_EXISTS));
+        assert!(!p.notes.iter().any(|n| n == BOTH_PROFILES));
+    }
+
+    #[test]
+    fn setting_up_the_other_profile_warns_that_start_needs_env_file() {
+        for (pick, existing) in [
+            (
+                Profile::Local,
+                Existing {
+                    local: false,
+                    hybrid: true,
+                },
+            ),
+            (
+                Profile::OpenRouter,
+                Existing {
+                    local: true,
+                    hybrid: false,
+                },
+            ),
+        ] {
+            let mut p = Script::new(Ok(pick), Ok(true));
+            assert_eq!(decide(&mut p, false, existing), Ok(Outcome::Proceed(pick)));
+            assert!(p.notes.iter().any(|n| n == BOTH_PROFILES), "{pick:?}");
+            assert_eq!(p.asked_confirm, vec![(pick, false)]);
+        }
+    }
+
+    #[test]
+    fn both_env_files_say_start_needs_env_file_on_every_path() {
+        let both = Existing {
+            local: true,
+            hybrid: true,
+        };
+        for pick in [Profile::Local, Profile::OpenRouter] {
+            let mut p = Script::new(Ok(pick), Ok(false));
+            let _ = decide(&mut p, false, both);
+            assert_eq!(p.notes[1], BOTH_SET_UP, "{pick:?}");
+            assert!(!p.notes.iter().any(|n| n == ALREADY_SET_UP), "{pick:?}");
+            assert!(p.notes.iter().any(|n| n == BOTH_PROFILES), "{pick:?}");
+        }
+        assert!(BOTH_SET_UP.contains("--env-file"));
+    }
+
+    #[test]
+    fn a_fresh_install_shows_no_already_set_up_notes() {
+        let mut p = Script::new(Ok(Profile::Local), Ok(false));
+        let _ = decide(&mut p, false, Existing::default());
+        assert_eq!(p.notes, vec![INTRO.to_owned()]);
+    }
+
+    #[test]
+    fn the_existing_profile_notes_are_japanese_first() {
+        for text in [
+            ALREADY_SET_UP,
+            BOTH_SET_UP,
+            HYBRID_EXISTS,
+            LOCAL_EXISTS,
+            BOTH_PROFILES,
+        ] {
+            let first = text.split(" / ").next().unwrap_or_default();
+            assert!(
+                first
+                    .chars()
+                    .any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)),
                 "Japanese first: {text}"
             );
         }

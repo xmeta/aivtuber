@@ -20,7 +20,7 @@
 
 use aivtuber_setup::config::HybridSetup;
 use aivtuber_setup::download::DownloadConfig;
-use aivtuber_setup::guide::{self, Profile, TerminalPrompter};
+use aivtuber_setup::guide::{self, Existing, Profile, TerminalPrompter};
 use aivtuber_setup::hybrid;
 use aivtuber_setup::local::{self, LocalOptions};
 use aivtuber_setup::manifest::Manifest;
@@ -360,7 +360,17 @@ fn main() -> ExitCode {
     );
     if guided {
         let key_in_env = std::env::var(hybrid::KEY_ENV).is_ok_and(|v| !v.trim().is_empty());
-        let code = guide::run(&mut TerminalPrompter, key_in_env, provision);
+        // The guide runs `local`/`hybrid` with their defaults, so the env files
+        // it would write (and `start` would read) are the ones beside this program.
+        // `exists`, like the overwrite refusal in `run_hybrid`.
+        let existing = program_dir().map_or_else(
+            |_| Existing::default(),
+            |dir| Existing {
+                local: dir.join("local-profile.env").exists(),
+                hybrid: dir.join("hybrid-profile.env").exists(),
+            },
+        );
+        let code = guide::run(&mut TerminalPrompter, key_in_env, existing, provision);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
     let cli = Cli::parse();
