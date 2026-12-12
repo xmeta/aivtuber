@@ -11,7 +11,10 @@
 //! * `never-ready`      print nothing and wait.
 //! * `old-protocol`     announce protocol 3.
 //! * `slow`             take 5 s per synthesis, ended early by `cancel`.
-//! * `deaf`             like `slow`, but ignore `cancel`.
+//! * `deaf`             like `slow`, but ignore `cancel` (it still ends after 5 s).
+//! * `hang`             never answer a synthesis but the anchor, and ignore `cancel`.
+//! * `secrets`          answer every synthesis with an error whose code says
+//!   whether any `AIVTUBER_*` variable reached the worker.
 //! * `garbage`          answer a synthesis with a line that is not JSON.
 //! * `crash`            exit 3 on the second synthesis (the anchor is the first).
 //! * `error`            answer every synthesis but the anchor with an error.
@@ -142,6 +145,18 @@ fn main() {
                     let mut o = out.lock().expect("stdout");
                     let _ = writeln!(o, "loading weights 42%");
                     let _ = o.flush();
+                    continue;
+                }
+                if mode == "hang" && !anchor {
+                    continue;
+                }
+                if mode == "secrets" && !anchor {
+                    let leaked = std::env::vars().any(|(k, _)| k.starts_with("AIVTUBER_"));
+                    let code = if leaked { "env_leaked" } else { "env_clean" };
+                    emit(
+                        &out,
+                        &serde_json::json!({"type":"error","id":id,"error":{"code":code,"option":null,"message":""}}),
+                    );
                     continue;
                 }
                 if mode == "error" && !anchor {

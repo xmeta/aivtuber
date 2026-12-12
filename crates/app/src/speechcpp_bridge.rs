@@ -185,7 +185,8 @@ impl SpeechCppSettings {
                 SpeechCppConfigError::Device => SPEECHCPP_DEVICE_VAR,
                 SpeechCppConfigError::Threads => SPEECHCPP_THREADS_VAR,
                 SpeechCppConfigError::Instructions => SPEECHCPP_INSTRUCTIONS_VAR,
-                SpeechCppConfigError::Bound(_) => SPEECHCPP_STARTUP_VAR,
+                SpeechCppConfigError::Bound("startup_timeout") => SPEECHCPP_STARTUP_VAR,
+                SpeechCppConfigError::Bound(_) => TTS_BACKEND_VAR,
             };
             SpeechCppSettingsError::Config(name, error)
         })?;
@@ -231,16 +232,9 @@ impl SpeechCppBridge {
             audio_root,
             pack_root,
         )?;
-        let model = settings.config.model.clone();
-        std::thread::Builder::new()
-            .name("speech-cpp-warm-up".to_owned())
-            .spawn(move || match warming.warm_up() {
-                Ok(rate) => eprintln!("speech-cpp: worker ready model={model} rate={rate}"),
-                Err(error) => eprintln!(
-                    "speech-cpp: the worker is not ready ({error:?}); the voice falls back until it is, and the next reply retries"
-                ),
-            })
-            .map_err(|_| "cannot start the speech.cpp warm-up".to_owned())?;
+        if !warming.warm_up_in_background() {
+            return Err("cannot start the speech.cpp warm-up".to_owned());
+        }
         Ok(Self {
             handle,
             tts_endpoint,

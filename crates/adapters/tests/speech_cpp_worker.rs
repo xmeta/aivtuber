@@ -46,6 +46,19 @@ fn say(synth: &SpeechCppSynthesizer, text: &str, within: Duration) -> Result<usi
         })
 }
 
+/// A reply once a background warm-up that may still hold the worker is done.
+fn say_when_ready(synth: &SpeechCppSynthesizer, text: &str) -> Result<usize, SynthError> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = say(synth, text, Duration::from_secs(3));
+        let loading = matches!(&result, Err(SynthError::Engine(m)) if m.contains("still loading"));
+        if !loading || Instant::now() >= until {
+            return result;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn requests(dir: &Path) -> Vec<Value> {
     std::fs::read_to_string(dir.join("anchor").join("requests.jsonl"))
         .expect("request log")
@@ -157,7 +170,7 @@ fn a_deadline_cancels_the_request_and_the_worker_stays_usable() {
 }
 
 #[test]
-fn a_worker_that_ignores_cancel_is_replaced() {
+fn a_slow_cancel_is_drained_by_the_next_request() {
     let dir = scratch("deaf");
     let synth = synth("deaf", &dir);
     synth.warm_up().expect("warm up");
@@ -167,10 +180,49 @@ fn a_worker_that_ignores_cancel_is_replaced() {
         Err(SynthError::DeadlineExceeded)
     );
     // Bounded by the cancel grace, not by the double's 5 s.
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(started.elapsed() < Duration::from_secs(6));
+    // The worker is kept: the next request waits for the cancelled one to
+    // end (the double ends it after 5 s) and is then answered.
+    assert!(say(&synth, "つぎ", Duration::from_secs(10)).is_ok());
+    let kinds: Vec<String> = requests(&dir)
+        .iter()
+        .map(|l| l["type"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "add_voice").count(),
+        1,
+        "{kinds:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_worker_that_never_ends_a_cancelled_request_is_replaced() {
+    let dir = scratch("hang");
+    let synth = synth("hang", &dir);
+    synth.warm_up().expect("warm up");
+    assert_eq!(
+        say(&synth, "ゆっくり", Duration::from_millis(100)),
+        Err(SynthError::DeadlineExceeded)
+    );
+    // The next request finds the old one still running past its own
+    // deadline: the worker is marked broken.
+    assert_eq!(
+        say(&synth, "まだ", Duration::from_millis(300)),
+        Err(SynthError::DeadlineExceeded)
+    );
     std::fs::remove_file(dir.join("anchor").join("requests.jsonl")).unwrap();
-    // A new worker: it adds the cached anchor again before speaking.
-    assert!(say(&synth, "あ", Duration::from_secs(8)).is_ok());
+    // The reply after that does not wait for a new worker: it starts one in
+    // the background and fails at once.
+    let started = Instant::now();
+    assert!(matches!(
+        say(&synth, "あ", Duration::from_secs(5)),
+        Err(SynthError::Engine(m)) if m.contains("still loading")
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    // Once it is ready, the new worker adds the cached anchor (no new anchor
+    // synthesis).
+    synth.warm_up().expect("new worker");
     let first = &requests(&dir)[0];
     assert_eq!(first["type"], "add_voice");
     let _ = std::fs::remove_dir_all(&dir);
@@ -187,10 +239,16 @@ fn protocol_violations_and_exits_fail_one_reply_then_restart() {
             matches!(&error, SynthError::Engine(m) if m.starts_with("speech-cpp:") && !m.contains("こんにちは")),
             "{mode}: {error:?}"
         );
-        // The next request starts a fresh worker (which then fails the same
-        // way for `garbage`, and for `crash` only from its second synthesis).
-        let next = say(&synth, "やあ", Duration::from_secs(3));
+        // The next reply fails fast while a fresh worker starts in the
+        // background; once it is ready, `crash` answers (it fails only from
+        // its second synthesis, and the cached anchor needs none).
+        assert!(matches!(
+            say(&synth, "やあ", Duration::from_secs(3)),
+            Err(SynthError::Engine(m)) if m.contains("still loading")
+        ));
+        synth.warm_up().expect("restarted");
         if mode == "crash" {
+            let next = say_when_ready(&synth, "やあ");
             assert!(next.is_ok(), "{next:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -214,16 +272,18 @@ fn a_worker_error_names_its_code_never_its_message() {
 }
 
 #[test]
-fn a_reply_during_warm_up_fails_fast() {
+fn a_reply_never_waits_for_a_model_load() {
     let dir = scratch("busy");
     let synth = synth("normal", &dir);
-    let warming = synth.clone();
-    let lock_holder = std::thread::spawn(move || warming.warm_up());
-    // Whichever wins the race, the reply never waits for a model load: it
-    // either finds the worker ready or fails at once.
+    // No worker yet: the reply starts one in the background and fails at once.
     let started = Instant::now();
-    let result = say(&synth, "はやく", Duration::from_secs(5));
-    assert!(started.elapsed() < Duration::from_secs(3), "{result:?}");
-    assert!(lock_holder.join().unwrap().is_ok() || result.is_ok());
+    assert!(matches!(
+        say(&synth, "はやく", Duration::from_secs(5)),
+        Err(SynthError::Engine(m)) if m.contains("still loading")
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    // A later warm-up waits for the background one and finds it ready.
+    synth.warm_up().expect("ready");
+    assert!(say_when_ready(&synth, "はやく").is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -47,6 +47,7 @@ use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -90,8 +91,10 @@ const MAX_SPEECH_SECONDS: u64 = 70;
 /// One protocol line: a chunk of 48 kHz PCM in base64 is well under 1 MiB.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Lines queued from the reader thread.
-const LINE_QUEUE: usize = 64;
-/// How long a cancelled request may take to end before the worker is killed.
+const LINE_QUEUE: usize = 8;
+/// How long a cancelled request is waited for before the reply returns. A
+/// request still running then (one sampler step can be long on a CPU) is
+/// drained by the next request, within that request's deadline.
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 /// Time allowed to make and add the anchor, whatever the reply's deadline.
 const ANCHOR_BUDGET: Duration = Duration::from_secs(60);
@@ -237,8 +240,12 @@ struct Worker {
     sample_rate: u32,
     next_id: u64,
     anchor_added: bool,
-    /// Set when the worker broke the protocol or did not answer a cancel: it
-    /// is killed and replaced on the next request.
+    /// A cancelled request whose terminal message has not arrived yet: the
+    /// next request waits for it first, within its own deadline.
+    pending_cancel: Option<String>,
+    /// Set when the worker broke the protocol, exited, or a cancelled
+    /// request did not end within the next request's deadline: it is killed
+    /// and replaced.
     broken: bool,
 }
 
@@ -256,6 +263,17 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // A third-party program has no use for the app's credentials or
+        // configuration, as for every other child of the app.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("AIVTUBER_") {
+                command.env_remove(key);
+            }
+        }
+        for key in ["AIVIS_API", "YOUTUBE_API_KEY"] {
+            command.env_remove(key);
+        }
+        crate::log_verbosity::forward_to_child(&mut command);
         let mut tree = ProcessTree::spawn(&mut command).map_err(|error| {
             SynthError::Engine(format!(
                 "speech-cpp: cannot start the worker ({:?})",
@@ -285,6 +303,7 @@ impl Worker {
             sample_rate: 0,
             next_id: 0,
             anchor_added: false,
+            pending_cancel: None,
             broken: false,
         };
         worker.wait_ready(Instant::now() + config.startup_timeout)?;
@@ -376,10 +395,33 @@ impl Worker {
         format!("a{}", self.next_id)
     }
 
+    /// Wait for the terminal message of a request cancelled earlier. A worker
+    /// that does not end it by `deadline` is marked broken.
+    fn drain_pending(&mut self, deadline: Instant) -> Result<(), SynthError> {
+        let Some(old) = self.pending_cancel.clone() else {
+            return Ok(());
+        };
+        loop {
+            match self.recv(deadline) {
+                Ok(message) => {
+                    if is_terminal_for(&message, &old) {
+                        self.pending_cancel = None;
+                        return Ok(());
+                    }
+                }
+                Err(SynthError::DeadlineExceeded) => {
+                    self.broken = true;
+                    return Err(SynthError::DeadlineExceeded);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     /// Send one request and wait for its terminal message, collecting the
-    /// audio of its chunks. On the deadline the request is cancelled; a
-    /// worker that does not end it within [`CANCEL_GRACE`] is marked broken.
+    /// audio of its chunks. On the deadline the request is cancelled.
     fn call(&mut self, mut request: Value, deadline: Instant) -> Result<Vec<f32>, SynthError> {
+        self.drain_pending(deadline)?;
         let id = self.new_id();
         request["id"] = json!(id);
         self.send(&request)?;
@@ -397,7 +439,9 @@ impl Worker {
             let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
             let for_us = message.get("id").and_then(Value::as_str) == Some(id.as_str());
             if !for_us {
-                if kind == "error" && message.get("id").is_none() {
+                // A member set to null counts as left out (worker protocol).
+                let no_id = message.get("id").is_none_or(Value::is_null);
+                if kind == "error" && no_id {
                     // An error that names no request: the worker could not
                     // read our line.
                     return Err(self.protocol_error("the worker refused a request line"));
@@ -437,29 +481,40 @@ impl Worker {
                         error_code(&message)
                     )));
                 }
-                _ => return Err(self.protocol_error("an unknown message type")),
+                // A message type added in a later release does not raise the
+                // protocol number: ignore it, as `progress` is ignored.
+                _ => {}
             }
         }
     }
 
-    /// Cancel request `id` and wait, bounded, for its terminal message.
+    /// Cancel request `id` and wait, bounded, for its terminal message; if
+    /// it has not come, the next request waits for it first.
     fn cancel(&mut self, id: &str) {
         if self.send(&json!({"type": "cancel", "id": id})).is_err() {
             return;
         }
         let grace = Instant::now() + CANCEL_GRACE;
-        while let Ok(message) = self.recv(grace) {
-            let ours = message.get("id").and_then(Value::as_str) == Some(id);
-            let terminal = matches!(
-                message.get("type").and_then(Value::as_str),
-                Some("end" | "error" | "cancelled")
-            );
-            if ours && terminal {
-                return;
+        loop {
+            match self.recv(grace) {
+                Ok(message) if is_terminal_for(&message, id) => return,
+                Ok(_) => {}
+                Err(SynthError::DeadlineExceeded) => {
+                    self.pending_cancel = Some(id.to_owned());
+                    return;
+                }
+                Err(_) => return,
             }
         }
-        self.broken = true;
     }
+}
+
+fn is_terminal_for(message: &Map<String, Value>, id: &str) -> bool {
+    message.get("id").and_then(Value::as_str) == Some(id)
+        && matches!(
+            message.get("type").and_then(Value::as_str),
+            Some("end" | "error" | "cancelled")
+        )
 }
 
 /// The worker's error code: a short identifier from its fixed vocabulary,
@@ -536,6 +591,8 @@ struct Inner {
     anchor_id: String,
     anchor_path: PathBuf,
     worker: Mutex<Option<Worker>>,
+    /// A background warm-up is running; at most one at a time.
+    warming: AtomicBool,
 }
 
 /// Cheap to clone: clones share one worker.
@@ -586,6 +643,7 @@ impl SpeechCppSynthesizer {
                     ..config.clone()
                 },
                 worker: Mutex::new(None),
+                warming: AtomicBool::new(false),
             }),
         })
     }
@@ -610,6 +668,35 @@ impl SpeechCppSynthesizer {
         let deadline = Instant::now() + ANCHOR_BUDGET;
         let worker = self.ready_worker(&mut slot, deadline)?;
         Ok(worker.sample_rate)
+    }
+
+    /// [`Self::warm_up`] on a thread of its own, unless one is already
+    /// running; it prints one line with the outcome. Returns whether a
+    /// warm-up was started.
+    pub fn warm_up_in_background(&self) -> bool {
+        if self.inner.warming.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let synth = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("speech-cpp-warm-up".to_owned())
+            .spawn(move || {
+                match synth.warm_up() {
+                    Ok(rate) => eprintln!(
+                        "speech-cpp: worker ready model={} rate={rate}",
+                        synth.inner.config.model
+                    ),
+                    Err(error) => eprintln!(
+                        "speech-cpp: the worker is not ready ({error:?}); replies fall back until it is, and the next one starts it again"
+                    ),
+                }
+                synth.inner.warming.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.inner.warming.store(false, Ordering::Release);
+            return false;
+        }
+        true
     }
 
     /// A live worker with the anchor voice added, started if needed.
@@ -671,7 +758,14 @@ impl SpeechCppSynthesizer {
             "name": self.inner.anchor_id,
             "path": path.to_string_lossy(),
         });
-        worker.call(request, deadline)?;
+        if let Err(error) = worker.call(request, deadline) {
+            if cached && !worker.broken {
+                // The worker refused the clip on disk: make a new one next
+                // time rather than refuse every reply.
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error);
+        }
         worker.anchor_added = true;
         Ok(())
     }
@@ -725,7 +819,19 @@ impl Synthesizer for SpeechCppSynthesizer {
                 ));
             }
         };
-        let worker = self.ready_worker(&mut slot, deadline)?;
+        // A reply never waits for a model load or an anchor: without a ready
+        // worker it starts one in the background and fails at once.
+        if !slot.as_mut().is_some_and(Worker::alive) {
+            // Dropping it ends the whole tree.
+            *slot = None;
+        }
+        let Some(worker) = slot.as_mut().filter(|worker| worker.anchor_added) else {
+            drop(slot);
+            self.warm_up_in_background();
+            return Err(SynthError::Engine(
+                "speech-cpp: the worker is still loading the model".to_owned(),
+            ));
+        };
         let mut request = self.request_base(text);
         request["voice"] = json!(self.inner.anchor_id);
         let result = worker.call(request, deadline);
