@@ -8,6 +8,8 @@
 //! and the start command. `aivtuber-setup start` then runs the profile.
 //! `aivtuber-setup hybrid` (#366) is the same flow with Thinking on OpenRouter.
 //!
+//! With no arguments, from a terminal, `aivtuber-setup` asks which of the two to run (#564).
+//!
 //! Every pin comes from `packaging/local-profile-pins.json`, the one manifest
 //! shared with the Node fetch scripts.
 
@@ -16,6 +18,7 @@ pub mod chat;
 pub mod config;
 pub mod download;
 pub mod extract;
+pub mod guide;
 pub mod hybrid;
 pub mod local;
 pub mod manifest;

@@ -51,6 +51,13 @@ Follow "Download a release" and the steps after it in the local profile
 quickstart:
   https://github.com/xmeta/aivtuber/blob/main/docs/local-profile-quickstart.adoc
 
+Quickest: in a terminal, run "aivtuber-setup" with no arguments. A guide asks
+(Japanese first) whether to set up the Local profile (default) or the
+OpenRouter profile (chat text is sent to openrouter.ai and billed to your
+account), asks you to confirm (default: No), then runs the same "local" or
+"hybrid" command as below. No or Esc / Ctrl+C changes nothing. Explicit
+commands and non-terminal use are unchanged.
+
 In short, from this directory (after the checksum check above):
   1. aivtuber-setup local --dry-run   shows what will be fetched, no network
   2. aivtuber-setup local             fetches and verifies the models once (about
