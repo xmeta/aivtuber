@@ -308,6 +308,13 @@ impl AvatarOutput for LocalAvatarOutput {
         }
     }
 
+    fn viewer_connected(&self) -> bool {
+        matches!(
+            self.handle.health().state,
+            LocalAvatarState::Ready | LocalAvatarState::Degraded
+        )
+    }
+
     fn execute(&mut self, command: &AvatarPlaybackCommand) -> Result<(), EngineError> {
         let wire = match Self::wire_for(command) {
             Ok(wire) => wire,

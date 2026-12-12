@@ -267,6 +267,13 @@ pub trait AvatarOutput: Send {
     }
     fn execute(&mut self, command: &AvatarPlaybackCommand) -> Result<(), EngineError>;
 
+    /// Whether a viewer-facing renderer page is connected now (#578). Only an
+    /// output that waits for such a page overrides it; any other has no page
+    /// to wait for, so idle initiatives are not held back by it.
+    fn viewer_connected(&self) -> bool {
+        true
+    }
+
     /// Refreshes output protocols that decay sparse visemes while their audio
     /// generation is still live. Called on the dispatch loop without I/O.
     fn refresh_viseme(&mut self, _is_live: &dyn Fn(u64) -> bool) {}
