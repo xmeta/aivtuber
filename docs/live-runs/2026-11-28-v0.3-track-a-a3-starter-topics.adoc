@@ -177,3 +177,22 @@ The `slo-report` input is a `BenchmarkReport`. Track A conversation JSONL and ag
 Keep the shipped policies pending comparable evidence. On a recorded candidate build with the same workload, topics, model, voice, adapters and cache state, repeat hour measurements on a stable host. Preserve event-level denominators and separate route wait from dispatch-to-output time before assigning the deferred/crowd tail to #79. Record the quiet-window and repeat outcome alongside the #59 human review. Exercise bounded fault cases separately from the normal series.
 
 Revisit #489 after the owner records read-only platform chat and the late-avatar-connection recheck on a build containing #576, supplies the `eval-a3b` quality results, and the compatible live evidence reaches the applicable #71 requirements. A guardrail violation or a missing mandatory result retains the NO-GO decision. https://github.com/xmeta/aivtuber/issues/489[#489], https://github.com/xmeta/aivtuber/issues/79[#79], https://github.com/xmeta/aivtuber/issues/80[#80].
+
+== Owner checkpoint (2026-12-11 to 2026-12-13, #489)
+
+*Decision:* still `NO-GO / incomplete`. These are short owner checks on checksum-verified Windows release archives in the local profile, driven from panel chat. They are not an hour series and add no SLO samples.
+
+* *Build `76d937bb` (9 items).* The owner marked 8 OK and 1 partial. The 5 #80 prompts passed after S1+S2 (#589): confirm the earlier topic, recap, clarify the last utterance, answer plainly after a topic change, and no fabricated memory. Also OK: the panel side column (#581), emergency stop and mute during speech, and clean shutdown. Partial: an idle initiative opened a topic abruptly, filed as #592. https://github.com/xmeta/aivtuber/issues/489#issuecomment-7623548331[Owner counts].
+* *Build `79e77940` (3 items).* Speak-now (#595) started the chosen topic, and a second press while speaking was refused with a reason. The idle lead-ins (#592) were partial: the same two openers dominated, filed as #597.
+* *Offline generation checks.* These replace live runs for prompt changes. The local model generated 55 initiatives on 24 topics. Counts below are kept locally; samples are not committed.
+** Quiet-stream remarks fell from 35 to 6 (#583).
+** Off-topic personal asides fell from 45 to 0 (#590).
+** The top opener share fell from 27% to 5%, with no consecutive repeats (#597).
+* *Merged since the AAR above:*
+** #584 and #591: initiative silence and aside wording.
+** #589: #80 thread ring and intent rule.
+** #593 and #598: lead-in and opener variety.
+** #596: panel speak-now.
+** #599: idle initiatives wait for the first avatar connection, or 300 s (#578).
+** #600: guided first-run setup (#564).
+* *Pending owner checks:* opener variety on `d9c42d77` or later; the #578 gate and the #564 terminal guide on the next build; real platform chat; the `eval-a3b` human review; and comparable live SLO evidence (#71).
