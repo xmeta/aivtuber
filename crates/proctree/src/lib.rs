@@ -14,7 +14,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -56,6 +56,18 @@ impl ProcessTree {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         let (child, tracking) = sys::spawn(command)?;
         Ok(Self { child, tracking })
+    }
+
+    /// Take the piped standard streams the command was configured with
+    /// (`Stdio::piped()`), so a caller can speak a line protocol with the
+    /// program while the tree still owns its lifetime. Each is `None` when it
+    /// was not piped or was already taken.
+    pub fn take_stdio(&mut self) -> (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>) {
+        (
+            self.child.stdin.take(),
+            self.child.stdout.take(),
+            self.child.stderr.take(),
+        )
     }
 
     /// OS process id of the spawned program (the shim, not a descendant).

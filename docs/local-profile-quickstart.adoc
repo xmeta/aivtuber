@@ -547,6 +547,38 @@ Do not set `AIVTUBER_TTS_ENDPOINT` or `AIVTUBER_TTS_SIDECAR` with it. A non-loop
 
 If the server is stopped, slow, answers an error or returns audio that is not 16-bit mono PCM WAV, the synthesis fails like any TTS failure: the viewer sees the non-verbal reaction (#291), the performer carries on, and the next reply tries again. The audio cache key contains the model name, the label, the seed and the anchor's name but not the server or checkpoint revision, so set a new label when you change the checkpoint. Output is 48 kHz. Not guaranteed reproducible across hosts, drivers or code revisions: the live smoke produced byte-identical audio for the same phrase and seed twice on one host.
 
+=== Optional: Irodori-TTS v5 through speech.cpp (Windows, CPU or GPU)
+
+*Opt-in, not the default.* `AIVTUBER_TTS_BACKEND=speech-cpp` speaks with Irodori-TTS through https://github.com/nyosegawa/speech.cpp[speech.cpp] (MIT), a C++ runtime on ggml with release builds for Windows x64 (Vulkan), macOS on Apple silicon (Metal) and Linux x64 (Vulkan or CPU). Unlike the Irodori-TTS-Server backend above it needs no Python, no CUDA and no server: the app starts one `speech worker MODEL` child at launch, which keeps the model loaded. It gets none of the app's `AIVTUBER_*` settings or API keys. On Windows it is in the same kind of job object as the audio player, so it ends with the app even if the app is killed; elsewhere it ends when the app closes its input, which during a model load is once the load has finished.
+
+The default model is `irodori-tts-v5-mf` (https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF[Irodori-TTS v5 Small MF], MIT, 1.65 GB Q8_0 file). In speech.cpp's own benchmark (20 Japanese sentences, `qwen3-asr-1.7b` as the listener) it is the fastest v5 model, with a first audio at about 0.13 s on an Apple M5 or an RTX 2080 and a character error rate of 2.9 to 3.7 %. Those are upstream figures with another listener than the project's round-trip instrument (EXP-0003, EXP-0006), so they are not comparable with the 4.0 % of the default Supertonic voice; it has not been measured here, and in particular not on a CPU-only Windows machine. Listen before streaming. `AIVTUBER_SPEECHCPP_MODEL` also takes `irodori-tts-v5` (40 steps, slower, follows tags more), `irodori-tts-mf` and `irodori-tts` (v4.1). `irodori-tts-large` (Gemma Terms of Use) and the other model families are refused.
+
+Steps (Windows, PowerShell):
+
+. Install speech.cpp with its own installer, which checks the archive's SHA-256 and adds `speech` to `PATH` (open a new terminal afterwards): `irm https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.ps1 | iex`. On macOS or Linux: `curl -fsSL https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.sh | sh`.
+. Fetch the model once, before going live (the worker would otherwise fetch it on its first start), and try it: `speech pull irodori-tts-v5-mf`, then `speech tts irodori-tts-v5-mf --voice none -o test.wav "こんにちは、テストです。"`. `speech devices` lists the devices; on a machine without a usable GPU, choose `CPU`.
+. In `local-profile.env` (beside the release archive's `aivtuber-setup`), comment out the `AIVTUBER_TTS_SIDECAR*` lines and add:
++
+[source,sh]
+----
+AIVTUBER_TTS_BACKEND=speech-cpp
+# optional
+AIVTUBER_SPEECHCPP_PROGRAM=speech                 # or the full path of speech.exe
+AIVTUBER_SPEECHCPP_MODEL=irodori-tts-v5-mf        # default
+AIVTUBER_SPEECHCPP_DEVICE=Vulkan0                 # a name from `speech devices`; the worker chooses when unset
+AIVTUBER_SPEECHCPP_THREADS=6                      # CPU threads; the worker chooses when unset
+AIVTUBER_SPEECHCPP_SEED=1234                      # seed of the anchor voice and of every request (default 1234)
+AIVTUBER_SPEECHCPP_INSTRUCTIONS=明るく元気な話し方  # the way of speaking (v5), at most 200 characters
+AIVTUBER_SPEECHCPP_TIMEOUT_MS=12000               # total budget for one synthesis (default 12000)
+AIVTUBER_SPEECHCPP_STARTUP_TIMEOUT_S=600          # time to load the model (default 600)
+AIVTUBER_SPEECHCPP_AMPLITUDE_VISEMES=true         # mouth movement from the audio envelope (default on)
+----
+. Run `aivtuber-setup start` as usual. The start-up line `speech-cpp: program=... model=...` names the settings, and `speech-cpp: worker ready model=... rate=48000` follows once the model is loaded; replies before it fall back to the non-verbal reaction. Do not set `AIVTUBER_TTS_ENDPOINT` or `AIVTUBER_TTS_SIDECAR` with it; an unsupported model, a bad device name or another bad value stops the app at start, naming the variable. A missing `speech` program does not: every reply then falls back visibly and the next one tries again.
+
+*How the voice is kept the same.* As for the Irodori-TTS-Server backend: the first time, the worker speaks one fixed anchor sentence with the voice `none` and your seed; the bridge keeps the clip under `AIVTUBER_AUDIO_ROOT/speech-cpp-anchor/<name>.wav` and adds it to the worker as a voice (`add_voice`), and every reply uses that voice. The name hashes the model, the seed, the instructions and the anchor sentence. The same seed gives other audio on another device, so the kept clip, not the device, carries the voice. To get another speaker, change the seed (or the instructions). Deleting the clip also makes a new one, but phrases already in the audio cache keep the old voice until you also delete `AIVTUBER_AUDIO_ROOT/generated/`. A kept clip that the worker refuses is deleted and made again. *There is no setting for your own reference audio, and none will be accepted*, so the app offers no way to clone a real person's voice.
+
+A reply that passes its deadline is cancelled; a cancelled request that is still running (one sampler step can be long on a CPU) is waited for by the next reply, within that reply's own deadline. If the worker exits, writes a line that is not part of its protocol, or still has not ended a cancelled request by then, the reply fails like any TTS failure, the worker is killed, and a new one starts loading in the background. A reply never waits for a model load: until the worker is ready, replies fall back at once. Output is 48 kHz. `--verbose` shows the worker's own log lines (`speech-cpp: ...`). Tests: `cargo test --locked -p aivtuber-adapters --test speech_cpp_worker` (the backend against `speech-cpp-worker-double`, no model) and `cargo test --locked -p aivtuber-app --lib speechcpp`.
+
 === Optional: let her see the game (screen perception, issue #90)
 
 Off by default, and not for every machine. The "perception profile" runs one `llama-server` with a multimodal model (Qwen3-VL-4B-Instruct Q4_K_M and its projector) that serves both the Thinking replies and one short screen caption every 10 seconds. **It needs about 12 GB of VRAM** for the whole local stack (model, renderer, speech sidecars, desktop). On an 8 GB card the measurements (EXP-0004c) showed a run that fit and an identical run that spilled into system memory, with captions taking 12 s and speech getting slower; that card class stays on structured telemetry only. If you try it anyway, the app measures this for you: a latency probe at start and every minute suspends perception, and `aivtuberctl status` says why, instead of letting the stream stutter.
