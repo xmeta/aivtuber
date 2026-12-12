@@ -4,7 +4,7 @@
 //!
 //! What is new here is only what the key and the model list need:
 //!
-//! * the API key comes from `OPENROUTER_API_KEY` or a hidden terminal prompt,
+//! * the API key comes from `OPENROUTER_API_KEY` or a masked terminal prompt,
 //!   never from argv, and is held as a redacted [`ApiKey`];
 //! * `--model` ids are validated and bounded before anything is written;
 //! * `--check-key` asks OpenRouter whether the key works before any file is
@@ -104,110 +104,52 @@ pub fn resolve_models(named: &[String]) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+/// Why no key was obtained.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyError {
+    /// Esc or Ctrl+C at the key prompt: the caller exits 130 without provisioning.
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for KeyError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
 /// Where the key came from, decided without touching the terminal so the
 /// choice is testable: the environment variable, else a prompt when a person
 /// is at the terminal, else guidance.
 pub fn resolve_api_key(
     env_value: Option<String>,
     interactive: bool,
-    prompt: impl FnOnce() -> Result<String, String>,
-) -> Result<ApiKey, String> {
+    prompt: impl FnOnce() -> Result<String, KeyError>,
+) -> Result<ApiKey, KeyError> {
     if let Some(value) = env_value.filter(|v| !v.trim().is_empty()) {
-        return ApiKey::parse(&value).map_err(|e| format!("{KEY_ENV}: {e}"));
+        return Ok(ApiKey::parse(&value).map_err(|e| format!("{KEY_ENV}: {e}"))?);
     }
     if !interactive {
         return Err(format!(
             "no OpenRouter API key: set {KEY_ENV} in the environment (the key is never accepted as a command-line argument), or run this command from a terminal to be asked for it. Create a key at https://openrouter.ai/settings/keys"
-        ));
+        )
+        .into());
     }
-    ApiKey::parse(&prompt()?)
+    Ok(ApiKey::parse(&prompt()?)?)
 }
 
-/// The hidden prompt on the real terminal.
-pub fn key_from_environment_or_prompt() -> Result<ApiKey, String> {
+/// The masked prompt on the real terminal (cliclack, see `guide::prompt_key`).
+/// The key never appears in an argument: it is typed at the terminal only.
+pub fn key_from_environment_or_prompt() -> Result<ApiKey, KeyError> {
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    resolve_api_key(std::env::var(KEY_ENV).ok(), interactive, prompt_hidden)
-}
-
-/// Reads one line from the terminal without echo. No crate and no `unsafe`
-/// (the repository forbids it): the system's own tool switches the echo off,
-/// `stty` on Unix and PowerShell's `Read-Host -AsSecureString` on Windows,
-/// both by absolute path so a look-alike earlier on PATH is never run. The key
-/// never appears in any argument; it travels over the terminal and, on
-/// Windows, a pipe back from PowerShell.
-#[cfg(unix)]
-fn prompt_hidden() -> Result<String, String> {
-    use std::io::BufRead;
-    use std::process::{Command, Stdio};
-    let stty = |arg: &str| {
-        Command::new("/bin/stty")
-            .arg(arg)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    eprint!("OpenRouter API key (input is hidden): ");
-    let _ = std::io::stderr().flush();
-    if !stty("-echo") {
-        eprintln!();
-        return Err(format!(
-            "cannot turn terminal echo off to read the key; set {KEY_ENV} instead"
-        ));
-    }
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-    stty("echo");
-    eprintln!();
-    read.map_err(|e| format!("cannot read the key: {e}"))?;
-    Ok(line)
-}
-
-#[cfg(windows)]
-fn prompt_hidden() -> Result<String, String> {
-    use std::process::{Command, Stdio};
-    let root = std::env::var_os("SystemRoot")
-        .filter(|v| !v.is_empty())
-        .map_or_else(
-            || std::path::PathBuf::from("C:\\Windows"),
-            std::path::PathBuf::from,
-        );
-    let powershell = root
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    // The script holds no secret; the key is typed at the prompt it shows.
-    let script = "$s = Read-Host -AsSecureString 'OpenRouter API key (input is hidden)'; \
-                  $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); \
-                  [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b))";
-    let output = Command::new(powershell)
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| {
-            format!("cannot run PowerShell to read the key ({e}); set {KEY_ENV} instead")
-        })?;
-    if !output.status.success() {
-        return Err(format!(
-            "reading the key was cancelled or failed; set {KEY_ENV} instead"
-        ));
-    }
-    String::from_utf8(output.stdout).map_err(|_| "the key is not valid text".to_owned())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn prompt_hidden() -> Result<String, String> {
-    Err(format!("no hidden prompt on this platform; set {KEY_ENV}"))
+    resolve_api_key(std::env::var(KEY_ENV).ok(), interactive, || {
+        crate::guide::prompt_key().map_err(|e| match e {
+            crate::guide::KeyPromptError::Cancelled => KeyError::Cancelled,
+            crate::guide::KeyPromptError::Failed(m) => {
+                KeyError::Failed(format!("{m}; set {KEY_ENV} instead"))
+            }
+        })
+    })
 }
 
 /// Asks OpenRouter whether the key is accepted. On failure the error is a
@@ -340,7 +282,7 @@ mod tests {
 
     #[test]
     fn the_key_comes_from_the_environment_first_then_the_prompt_then_guidance() {
-        let never = || -> Result<String, String> { panic!("must not prompt") };
+        let never = || -> Result<String, KeyError> { panic!("must not prompt") };
         let key = resolve_api_key(Some("sk-or-v1-abcdef123456\n".into()), true, never).unwrap();
         assert_eq!(key.expose(), "sk-or-v1-abcdef123456");
 
@@ -352,7 +294,9 @@ mod tests {
         assert_eq!(key.expose(), "sk-or-v1-typed-key-1");
 
         // No terminal and no variable: guidance that names the variable and not argv.
-        let err = resolve_api_key(None, false, never).unwrap_err();
+        let KeyError::Failed(err) = resolve_api_key(None, false, never).unwrap_err() else {
+            panic!("expected guidance");
+        };
         assert!(
             err.contains(KEY_ENV) && err.contains("never accepted"),
             "{err}"
@@ -360,7 +304,31 @@ mod tests {
 
         // A bad value is refused without echoing it.
         let bad = "sk-or-v1-secret\nAIVTUBER_MODE=local";
-        let err = resolve_api_key(Some(bad.into()), true, never).unwrap_err();
+        let KeyError::Failed(err) = resolve_api_key(Some(bad.into()), true, never).unwrap_err()
+        else {
+            panic!("expected refusal");
+        };
         assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[test]
+    fn the_environment_wins_over_a_prompt_and_a_cancelled_prompt_is_distinct() {
+        // A set variable never reaches the prompt, so a prompt that would cancel is not asked.
+        let key = resolve_api_key(Some("sk-or-v1-from-env-1".into()), true, || {
+            Err(KeyError::Cancelled)
+        })
+        .unwrap();
+        assert_eq!(key.expose(), "sk-or-v1-from-env-1");
+        // No variable: the prompt's cancellation is reported as such, not as a failure.
+        assert_eq!(
+            resolve_api_key(None, true, || Err(KeyError::Cancelled)).unwrap_err(),
+            KeyError::Cancelled
+        );
+        // A typed key goes through the same validation and is never echoed on refusal.
+        let KeyError::Failed(err) = resolve_api_key(None, true, || Ok("short".into())).unwrap_err()
+        else {
+            panic!("expected refusal");
+        };
+        assert!(err.contains("API key") && !err.contains("short"), "{err}");
     }
 }

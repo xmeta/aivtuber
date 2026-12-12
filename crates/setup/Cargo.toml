@@ -7,12 +7,14 @@ publish.workspace = true
 description = "First-run setup command for the local profile (issue #294 S2): verified downloads, safe extraction, starter audio, env file."
 
 # Reuse decision (docs/reuse-first.adoc, "Release packaging"): every dependency
-# below is already in Cargo.lock for another workspace member, so this crate
-# adds no new package to the supply-chain gate. See docs/supply-chain.adoc
-# section 11.
+# below except `cliclack` is already in Cargo.lock for another workspace member.
+# `cliclack` (#564, wrap: terminal selection, confirmation and masked key input)
+# is used by this crate only, outside the runtime and replay paths. See
+# docs/supply-chain.adoc section 11.
 [dependencies]
 aivtuber-domain = { path = "../domain" }
 bzip2 = "0.6.1"
+cliclack = "=0.5.7"
 clap = { version = "4.6.7", features = ["derive"] }
 flate2 = "1.1"
 getrandom = "0.4.3"

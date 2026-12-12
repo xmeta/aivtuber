@@ -9,14 +9,18 @@
 //!   aivtuber-setup hybrid [--model ID]... [--check-key] [--dry-run] [--offline] [--force]
 //!                         [--skip steps] [--root DIR] [--assets DIR] [--env-file FILE]
 //!                         [--from-target CARGO_TARGET_DIR]
-//!                         (the OpenRouter key is read from OPENROUTER_API_KEY or a hidden prompt)
+//!                         (the OpenRouter key is read from OPENROUTER_API_KEY or a masked prompt)
 //!   aivtuber-setup start [--env-file FILE] [--dry-run] [--verbose] [--voice-input on|off] [--open]
+//!   aivtuber-setup          (no arguments, all of stdin/stdout/stderr on a terminal: a guide
+//!                           asks Local or OpenRouter, then runs `local` or `hybrid`; #564)
 //!
-//! Exit codes: 0 success, 1 a step failed (the message says which and how to
-//! fix it), 2 bad arguments.
+//! Exit codes: 0 success (also a refusal at the guide), 1 a step failed (the
+//! message says which and how to fix it), 2 bad arguments, 130 a prompt
+//! cancelled with Esc or Ctrl+C (nothing provisioned).
 
 use aivtuber_setup::config::HybridSetup;
 use aivtuber_setup::download::DownloadConfig;
+use aivtuber_setup::guide::{self, Profile, TerminalPrompter};
 use aivtuber_setup::hybrid;
 use aivtuber_setup::local::{self, LocalOptions};
 use aivtuber_setup::manifest::Manifest;
@@ -24,6 +28,7 @@ use aivtuber_setup::prereq;
 use aivtuber_setup::start::{self, StartOptions};
 use aivtuber_setup::vcruntime;
 use clap::{Parser, Subcommand};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -44,7 +49,7 @@ enum Command {
     /// Fetch and verify the assets, synthesize the starter audio, write the env file.
     Local(Box<LocalArgs>),
     /// Like `local`, but Thinking runs on OpenRouter: no llama.cpp, no model download. Writes
-    /// hybrid-profile.env with your OpenRouter API key (OPENROUTER_API_KEY or a hidden prompt).
+    /// hybrid-profile.env with your OpenRouter API key (OPENROUTER_API_KEY or a masked prompt).
     Hybrid(Box<HybridArgs>),
     /// Start the profile from the env file `local` or `hybrid` wrote (llama-server first for `local`).
     Start(StartArgs),
@@ -54,7 +59,7 @@ enum Command {
 struct HybridArgs {
     /// OpenRouter model id (vendor/model), repeatable, at most 8; the first is the one the app
     /// starts on. Default: a few inexpensive chat models. The key is never taken from the
-    /// command line: set OPENROUTER_API_KEY, or you are asked for it with the input hidden.
+    /// command line: set OPENROUTER_API_KEY, or you are asked for it with the input masked.
     #[arg(long = "model", value_name = "ID", value_delimiter = ',')]
     models: Vec<String>,
     /// Ask OpenRouter whether the key works before anything is written or downloaded.
@@ -175,7 +180,7 @@ fn program_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "cannot find the directory of this program; pass --root".to_owned())
 }
 
-fn run_local(args: LocalArgs) -> Result<(), String> {
+fn run_local(args: LocalArgs) -> Result<(), Fail> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -214,10 +219,12 @@ fn run_local(args: LocalArgs) -> Result<(), String> {
         )?;
     }
     let probe = prereq::check();
-    local::run(&opts, &Manifest::embedded(), &probe, &mut std::io::stdout()).map(|_| ())
+    local::run(&opts, &Manifest::embedded(), &probe, &mut std::io::stdout())
+        .map(|_| ())
+        .map_err(Fail::Message)
 }
 
-fn run_hybrid(args: HybridArgs) -> Result<(), String> {
+fn run_hybrid(args: HybridArgs) -> Result<(), Fail> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -233,12 +240,18 @@ fn run_hybrid(args: HybridArgs) -> Result<(), String> {
         return Err(format!(
             "{} already exists and is never overwritten without --force (--force writes new secrets and the key you give now)",
             env_file.display()
-        ));
+        )
+        .into());
     }
     let api_key = if args.dry_run {
         None
     } else {
-        Some(hybrid::key_from_environment_or_prompt()?)
+        Some(
+            hybrid::key_from_environment_or_prompt().map_err(|e| match e {
+                hybrid::KeyError::Cancelled => Fail::Cancelled,
+                hybrid::KeyError::Failed(m) => Fail::Message(m),
+            })?,
+        )
     };
     let opts = LocalOptions {
         assets: args.assets.unwrap_or_else(|| root.join("local-assets")),
@@ -260,7 +273,9 @@ fn run_hybrid(args: HybridArgs) -> Result<(), String> {
     };
     if args.check_key && opts.offline {
         return Err(
-            "--check-key needs the network and cannot be combined with --offline".to_owned(),
+            "--check-key needs the network and cannot be combined with --offline"
+                .to_owned()
+                .into(),
         );
     }
     let probe = prereq::check();
@@ -272,6 +287,7 @@ fn run_hybrid(args: HybridArgs) -> Result<(), String> {
         &mut std::io::stdout(),
     )
     .map(|_| ())
+    .map_err(Fail::Message)
 }
 
 fn run_start(args: StartArgs) -> Result<i32, String> {
@@ -289,18 +305,69 @@ fn run_start(args: StartArgs) -> Result<i32, String> {
     })
 }
 
+/// A failed run: a message (exit 1) or a prompt cancelled with Esc/Ctrl+C
+/// (exit 130, nothing provisioned).
+enum Fail {
+    Message(String),
+    Cancelled,
+}
+
+impl From<String> for Fail {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+/// The process exit code; prints the reason of a failure.
+fn exit_code(result: Result<i32, Fail>) -> i32 {
+    match result {
+        Ok(code) => code,
+        Err(Fail::Message(message)) => {
+            eprintln!("aivtuber-setup: {message}");
+            1
+        }
+        Err(Fail::Cancelled) => {
+            eprintln!("aivtuber-setup: cancelled; nothing was provisioned");
+            guide::EXIT_CANCELLED
+        }
+    }
+}
+
+/// Runs the same subcommand a person would type, with all its defaults, by
+/// parsing it: the guide never builds options of its own.
+fn provision(profile: Profile) -> i32 {
+    let cli = match Cli::try_parse_from(["aivtuber-setup", profile.subcommand()]) {
+        Ok(cli) => cli,
+        Err(e) => {
+            eprintln!("aivtuber-setup: {e}");
+            return 2;
+        }
+    };
+    let result = match cli.command {
+        Command::Local(args) => run_local(*args).map(|()| 0),
+        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
+        Command::Start(_) => unreachable!("the guide runs local or hybrid"),
+    };
+    exit_code(result)
+}
+
 fn main() -> ExitCode {
+    let guided = guide::should_guide(
+        std::env::args_os().count(),
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+        std::io::stderr().is_terminal(),
+    );
+    if guided {
+        let key_in_env = std::env::var(hybrid::KEY_ENV).is_ok_and(|v| !v.trim().is_empty());
+        let code = guide::run(&mut TerminalPrompter, key_in_env, provision);
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Local(args) => run_local(*args).map(|()| 0),
         Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
-        Command::Start(args) => run_start(args),
+        Command::Start(args) => run_start(args).map_err(Fail::Message),
     };
-    match result {
-        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-        Err(message) => {
-            eprintln!("aivtuber-setup: {message}");
-            ExitCode::from(1)
-        }
-    }
+    ExitCode::from(u8::try_from(exit_code(result)).unwrap_or(1))
 }

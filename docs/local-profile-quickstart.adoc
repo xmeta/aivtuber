@@ -71,6 +71,8 @@ Linux:
 sha256sum -c SHA256SUMS --ignore-missing     # must print: aivtuber-local-<version>-linux-x64.tar.gz: OK
 ----
 3. Unpack and work from the unpacked directory: `Expand-Archive .\<archive>.zip .` then `cd` into the new folder (Windows), or `tar -xzf <archive>.tar.gz` then `cd` (Linux). Choose a location whose path has no spaces (the speech sidecar's arguments are split on whitespace).
++
+*Guided first run (#564).* Instead of steps 4 to 6 you can run `aivtuber-setup` with no arguments (Windows: `.\aivtuber-setup.exe`) in a terminal. It asks, Japanese first, whether to set up the Local profile (the default; downloads the models, nothing about your chat leaves this machine) or the OpenRouter profile (see link:hybrid-profile-quickstart.adoc[the hybrid quickstart]: chat text is sent to openrouter.ai and billed to your account), then asks for a final confirmation whose default is *No*. It then runs exactly `aivtuber-setup local` or `aivtuber-setup hybrid` with their defaults and ends with the same licence duties and start command. Answering No exits with code 0 and changes nothing; Esc or Ctrl+C exits with code 130 and changes nothing. The guide appears only when there are no arguments and stdin, stdout and stderr are all terminals: every explicit command, `--help` and piped or scripted use behave as before.
 4. Optional: see the plan without any network or file change.
 +
 [source,sh]
