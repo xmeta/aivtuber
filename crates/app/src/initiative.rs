@@ -923,6 +923,12 @@ pub fn build_request(
     for text in recent_initiatives.iter().skip(skip) {
         curated.push(data_item("recent_initiative", text));
     }
+    // The model does not compare its own openers unprompted, so the first
+    // clause of each retained line is also listed on its own (#597).
+    let openers = recent_openers(recent_initiatives.iter().skip(skip).map(String::as_str));
+    if !openers.is_empty() {
+        curated.push(data_item("recent_openers", &openers.join(" / ")));
+    }
     let context = ReflexContext {
         initiative: Some(InitiativeContext::new(kind)),
         ..ReflexContext::default()
@@ -953,6 +959,34 @@ fn data_item(label: &str, text: &str) -> ThinkingContent {
         epistemic_class: None,
         text: format!("{label}: {}", bounded_chars(text.trim())),
     }
+}
+
+/// Longest opener kept, in characters.
+pub const OPENER_MAX_CHARS: usize = 12;
+
+/// The first clause of `text`: up to the first `、 , ， ！ ？ ! ?` (or the end),
+/// at most [`OPENER_MAX_CHARS`] characters, trimmed. Empty when the line
+/// starts with a delimiter or is blank.
+pub fn opener_of(text: &str) -> String {
+    let clause = text
+        .trim()
+        .split(['、', ',', '，', '！', '？', '!', '?'])
+        .next()
+        .unwrap_or("");
+    clause.trim().chars().take(OPENER_MAX_CHARS).collect()
+}
+
+/// Distinct non-empty openers of `texts`, oldest first. The performer's own
+/// gated output only; bounded by the caller's text count.
+pub fn recent_openers<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut openers: Vec<String> = Vec::new();
+    for text in texts {
+        let opener = opener_of(text);
+        if !opener.is_empty() && !openers.contains(&opener) {
+            openers.push(opener);
+        }
+    }
+    openers
 }
 
 /// `text` cut to [`TEXT_MAX_CHARS`] characters.
@@ -1685,12 +1719,12 @@ mod tests {
         );
         // One topic, then at most RECENT_TEXTS_MAX recent initiatives; no
         // `recent_reply` item exists any more.
-        assert_eq!(request.curated_context.len(), 1 + RECENT_TEXTS_MAX);
+        assert_eq!(request.curated_context.len(), 1 + RECENT_TEXTS_MAX + 1);
         let topic = &request.curated_context[0];
         assert_eq!(topic.source, ThinkingContextSource::OperatorCurated);
         assert_eq!(topic.source_class, Some(SourceClass::Operator));
         assert_eq!(topic.text, "好きな食べ物");
-        for item in &request.curated_context[1..] {
+        for item in &request.curated_context[1..=RECENT_TEXTS_MAX] {
             assert!(item.text.starts_with("recent_initiative: "));
             assert!(item.text.chars().count() <= TEXT_MAX_CHARS + 20);
             assert_eq!(item.source, ThinkingContextSource::RecentInteraction);
@@ -1705,10 +1739,58 @@ mod tests {
         // The newest recent initiatives are the ones kept.
         assert!(request.curated_context[1].text.contains("発話7"));
         assert!(request.curated_context[3].text.contains("発話9"));
+        let openers = request.curated_context.last().expect("openers item");
+        assert!(openers.text.starts_with("recent_openers: "));
+        assert_eq!(openers.source, ThinkingContextSource::RecentInteraction);
+        assert_ne!(openers.trust_level, TrustLevel::Trusted);
         // With no topic the request is just the closed kind and the avoid-list.
         let bare = build_request(&event, InitiativeKind::IdleObservation, None, &[])
             .expect("a bare request validates");
         assert!(bare.curated_context.is_empty());
+    }
+
+    #[test]
+    fn opener_extraction_is_bounded_clause_aware_and_deduped() {
+        assert_eq!(opener_of("そういえば、昨日の話ですが"), "そういえば");
+        assert_eq!(opener_of("ねえ！聞いて"), "ねえ");
+        assert_eq!(opener_of("Hey, you there"), "Hey");
+        assert_eq!(opener_of("  ところで？  "), "ところで");
+        // No delimiter: capped at OPENER_MAX_CHARS on a char boundary.
+        let long = "あ".repeat(40);
+        assert_eq!(opener_of(&long).chars().count(), OPENER_MAX_CHARS);
+        assert_eq!(opener_of("、先頭が区切り"), "");
+        assert_eq!(opener_of("   "), "");
+        let texts = ["ふと、a", "ふと、b", "そういえば、c", "、d"];
+        assert_eq!(recent_openers(texts), vec!["ふと", "そういえば"]);
+    }
+
+    #[test]
+    fn the_openers_item_is_one_bounded_data_item_after_the_recent_lines() {
+        let event = mint_event("initiative-000001", InitiativeKind::IdleObservation, 0, 1);
+        let recent = vec![
+            "ふと、一".to_owned(),
+            "ふと、二".to_owned(),
+            "ねえ、三".to_owned(),
+        ];
+        let request =
+            build_request(&event, InitiativeKind::IdleObservation, None, &recent).expect("valid");
+        assert_eq!(request.curated_context.len(), 4);
+        assert_eq!(
+            request.curated_context[3].text,
+            "recent_openers: ふと / ねえ"
+        );
+        let none = build_request(
+            &event,
+            InitiativeKind::IdleObservation,
+            None,
+            &["、x".to_owned()],
+        )
+        .expect("valid");
+        assert!(
+            none.curated_context
+                .iter()
+                .all(|i| !i.text.starts_with("recent_openers"))
+        );
     }
 
     #[test]
