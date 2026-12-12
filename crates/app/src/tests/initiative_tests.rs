@@ -974,7 +974,8 @@ mod topics {
                     .curated_context
                     .iter()
                     .skip(1)
-                    .all(|item| item.text.starts_with("recent_initiative: "))
+                    .all(|item| item.text.starts_with("recent_initiative: ")
+                        || item.text.starts_with("recent_openers: "))
             );
             assert!(
                 request
