@@ -327,6 +327,7 @@ where
         InitiativeInputs {
             now_ms,
             muted: self.security.is_muted(),
+            viewer_connected: self.avatar.viewer_connected(),
             floor_held: self.floor_holds_reply(now_ms),
             speaking,
             generating: self

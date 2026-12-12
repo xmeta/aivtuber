@@ -1390,6 +1390,7 @@ fn with_pending_initiative(rig: &mut Rig) -> EventEnvelope {
     let mut director = InitiativeDirector::new(InitiativeConfig::default(), 0);
     let Decision::Fire { event_id, kind, .. } = director.evaluate(&InitiativeInputs {
         now_ms: 45_000,
+        viewer_connected: true,
         ..InitiativeInputs::default()
     }) else {
         panic!("the initiative fires");

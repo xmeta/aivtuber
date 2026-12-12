@@ -105,6 +105,10 @@ pub const SETTLE_MS: u64 = 4_000;
 /// After a silent repeat refusal, how long until the one early re-fire may
 /// happen (it still needs the [`SETTLE_MS`] quiet time and every other gate).
 pub const REFIRE_GAP_MS: u64 = 5_000;
+/// Start-up fallback for the viewer gate (#578): after this much logical time
+/// since the director started, idle initiatives run even if no avatar page
+/// ever connected (audio-only use), so the performer is never silent forever.
+pub const VIEWER_FALLBACK_MS: u64 = 300_000;
 /// How long an operator stop keeps the initiative quiet.
 pub const STOP_HOLD_MS: u64 = 300_000;
 /// Decision records kept for replay and diagnostics.
@@ -159,6 +163,9 @@ impl InitiativeConfig {
 pub struct InitiativeInputs {
     pub now_ms: u64,
     pub muted: bool,
+    /// The avatar renderer page is connected now. Only its first appearance
+    /// matters (see [`VIEWER_FALLBACK_MS`]); a later disconnect never re-gates.
+    pub viewer_connected: bool,
     /// The #81 floor is held by a person (speaking, finishing or queued).
     pub floor_held: bool,
     /// A performer speech item is live or queued.
@@ -174,6 +181,7 @@ pub struct InitiativeInputs {
 /// Why an initiative did not fire although the idle time had elapsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Suppression {
+    WaitingForViewer,
     Muted,
     OperatorStopped,
     FloorHeld,
@@ -187,7 +195,8 @@ pub enum Suppression {
 }
 
 impl Suppression {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::WaitingForViewer,
         Self::Muted,
         Self::OperatorStopped,
         Self::FloorHeld,
@@ -202,6 +211,7 @@ impl Suppression {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::WaitingForViewer => "waiting_for_viewer",
             Self::Muted => "muted",
             Self::OperatorStopped => "operator_stopped",
             Self::FloorHeld => "floor_held",
@@ -351,6 +361,10 @@ struct Pending {
 pub struct InitiativeDirector {
     config: InitiativeConfig,
     enabled: bool,
+    started_at_ms: u64,
+    /// Set once by the first avatar connection or the start-up fallback and
+    /// never cleared: a later disconnect does not re-gate the performer.
+    viewer_latched: bool,
     /// Last chat or speech arrival (or the start of the run).
     last_chat_ms: u64,
     /// The last time the performer was seen busy; the settle time counts
@@ -382,6 +396,8 @@ impl InitiativeDirector {
         Self {
             config,
             enabled: config.enabled,
+            started_at_ms,
+            viewer_latched: false,
             last_chat_ms: started_at_ms,
             last_busy_ms: None,
             last_fired_ms: None,
@@ -509,7 +525,12 @@ impl InitiativeDirector {
             return Decision::Wait;
         }
         let stop_hold = self.stop_hold_until_ms.is_some_and(|until| now < until);
-        let reason = if inputs.muted {
+        if inputs.viewer_connected || now.saturating_sub(self.started_at_ms) >= VIEWER_FALLBACK_MS {
+            self.viewer_latched = true;
+        }
+        let reason = if !self.viewer_latched {
+            Some(Suppression::WaitingForViewer)
+        } else if inputs.muted {
             Some(Suppression::Muted)
         } else if stop_hold {
             Some(Suppression::OperatorStopped)
@@ -1007,6 +1028,7 @@ mod tests {
     fn idle(now_ms: u64) -> InitiativeInputs {
         InitiativeInputs {
             now_ms,
+            viewer_connected: true,
             ..InitiativeInputs::default()
         }
     }
@@ -1059,6 +1081,73 @@ mod tests {
         assert!(matches!(
             d.evaluate(&idle(500 * SEC)),
             Decision::Fire { .. }
+        ));
+    }
+
+    fn unseen(now_ms: u64) -> InitiativeInputs {
+        InitiativeInputs {
+            viewer_connected: false,
+            ..idle(now_ms)
+        }
+    }
+
+    #[test]
+    fn no_initiative_before_a_viewer_connects_within_the_fallback() {
+        let mut d = director();
+        for t in [45, 100, 299] {
+            assert_eq!(
+                d.evaluate(&unseen(t * SEC)),
+                Decision::Suppressed(Suppression::WaitingForViewer),
+                "{t}"
+            );
+        }
+        // One episode, counted once, and no fire.
+        assert_eq!(d.metrics().suppressed_by(Suppression::WaitingForViewer), 1);
+        assert_eq!(d.metrics().fired, 0);
+    }
+
+    #[test]
+    fn an_initiative_fires_once_the_first_viewer_connects() {
+        let mut d = director();
+        assert_eq!(
+            d.evaluate(&unseen(60 * SEC)),
+            Decision::Suppressed(Suppression::WaitingForViewer)
+        );
+        assert!(matches!(d.evaluate(&idle(61 * SEC)), Decision::Fire { .. }));
+    }
+
+    #[test]
+    fn an_initiative_fires_after_the_fallback_with_no_viewer_ever() {
+        let mut d = director();
+        assert!(matches!(
+            d.evaluate(&unseen(VIEWER_FALLBACK_MS - 1)),
+            Decision::Suppressed(Suppression::WaitingForViewer)
+        ));
+        assert!(matches!(
+            d.evaluate(&unseen(VIEWER_FALLBACK_MS)),
+            Decision::Fire { .. }
+        ));
+    }
+
+    #[test]
+    fn a_disconnect_after_the_latch_does_not_regate() {
+        let mut d = director();
+        fire(&mut d, 60 * SEC);
+        d.completed(62 * SEC, None);
+        // The page is gone again; the next due initiative still fires.
+        assert!(matches!(
+            d.evaluate(&unseen(130 * SEC)),
+            Decision::Fire { .. }
+        ));
+    }
+
+    #[test]
+    fn speak_now_ignores_the_viewer_gate() {
+        let mut d = director();
+        d.set_topics(&["a".to_owned()]);
+        assert!(matches!(
+            d.speak_topic_now(0, &unseen(10 * SEC)),
+            Ok(Decision::Fire { .. })
         ));
     }
 
@@ -1345,6 +1434,7 @@ mod tests {
         let busy = InitiativeInputs {
             now_ms: 52 * SEC,
             speaking: true,
+            viewer_connected: true,
             ..InitiativeInputs::default()
         };
         assert_eq!(
@@ -1358,6 +1448,7 @@ mod tests {
         let muted = InitiativeInputs {
             now_ms: 60 * SEC,
             muted: true,
+            viewer_connected: true,
             ..InitiativeInputs::default()
         };
         assert_eq!(d.evaluate(&muted), Decision::Suppressed(Suppression::Muted));
@@ -1665,6 +1756,7 @@ mod tests {
                     muted: (150..160).contains(&step),
                     floor_held: step % 37 == 0,
                     speaking: step % 53 == 0,
+                    viewer_connected: true,
                     ..InitiativeInputs::default()
                 };
                 let decision = d.evaluate(&inputs);
