@@ -56,8 +56,8 @@ Quickest: in a terminal, run "aivtuber-setup" with no arguments. A guide asks
 OpenRouter profile (chat text is sent to openrouter.ai and billed to your
 account), asks you to confirm (default: No), then runs the same "local" or
 "hybrid" command as below. No or Esc / Ctrl+C changes nothing. Explicit
-commands and non-terminal use are unchanged. Run again after setup, it says
-the profile is set up and that "aivtuber-setup start" starts it; picking
+commands and non-terminal use are unchanged. When it runs again after setup,
+it says the profile is set up and that "aivtuber-setup start" starts it; picking
 OpenRouter again then stops without asking for a key (recreate it with
 "aivtuber-setup hybrid --force").
 

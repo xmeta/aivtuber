@@ -132,6 +132,10 @@ pub fn confirm_text(profile: Profile, key_in_environment: bool) -> String {
 /// runs the program again most likely wants to start it, not set it up.
 pub const ALREADY_SET_UP: &str = "セットアップ済みの構成があります。起動は `aivtuber-setup start` です。/ A profile is already set up; start it with `aivtuber-setup start`.";
 
+/// Shown before the selector instead of [`ALREADY_SET_UP`] when both env
+/// files exist: `start` then refuses to guess (`start::default_env_file`).
+pub const BOTH_SET_UP: &str = "ローカルとOpenRouterの両方の構成ファイルがあります。起動は `aivtuber-setup start --env-file <ファイル>` でどちらかを指定してください。/ Both the local and the OpenRouter env files exist; start one with `aivtuber-setup start --env-file <file>`.";
+
 /// Shown when OpenRouter is picked and `hybrid-profile.env` exists.
 pub const HYBRID_EXISTS: &str = "OpenRouter構成はセットアップ済みです（hybrid-profile.env があります）。起動は `aivtuber-setup start`、作り直すときは `aivtuber-setup hybrid --force` です（新しい秘密値とAPIキーで書き直します）。/ The OpenRouter profile is already set up (hybrid-profile.env exists). Start it with `aivtuber-setup start`; to recreate it, run `aivtuber-setup hybrid --force` (new secrets and a new key).";
 
@@ -152,7 +156,9 @@ pub fn decide(
     existing: Existing,
 ) -> Result<Outcome, Cancelled> {
     p.note(INTRO);
-    if existing.local || existing.hybrid {
+    if existing.local && existing.hybrid {
+        p.note(BOTH_SET_UP);
+    } else if existing.local || existing.hybrid {
         p.note(ALREADY_SET_UP);
     }
     let profile = p.select_profile()?;
@@ -160,6 +166,9 @@ pub fn decide(
         match profile {
             Profile::OpenRouter => {
                 p.note(HYBRID_EXISTS);
+                if existing.other(profile) {
+                    p.note(BOTH_PROFILES);
+                }
                 return Ok(Outcome::AlreadySetUp(profile));
             }
             Profile::Local => p.note(LOCAL_EXISTS),
@@ -482,6 +491,22 @@ mod tests {
     }
 
     #[test]
+    fn both_env_files_say_start_needs_env_file_on_every_path() {
+        let both = Existing {
+            local: true,
+            hybrid: true,
+        };
+        for pick in [Profile::Local, Profile::OpenRouter] {
+            let mut p = Script::new(Ok(pick), Ok(false));
+            let _ = decide(&mut p, false, both);
+            assert_eq!(p.notes[1], BOTH_SET_UP, "{pick:?}");
+            assert!(!p.notes.iter().any(|n| n == ALREADY_SET_UP), "{pick:?}");
+            assert!(p.notes.iter().any(|n| n == BOTH_PROFILES), "{pick:?}");
+        }
+        assert!(BOTH_SET_UP.contains("--env-file"));
+    }
+
+    #[test]
     fn a_fresh_install_shows_no_already_set_up_notes() {
         let mut p = Script::new(Ok(Profile::Local), Ok(false));
         let _ = decide(&mut p, false, Existing::default());
@@ -490,7 +515,13 @@ mod tests {
 
     #[test]
     fn the_existing_profile_notes_are_japanese_first() {
-        for text in [ALREADY_SET_UP, HYBRID_EXISTS, LOCAL_EXISTS, BOTH_PROFILES] {
+        for text in [
+            ALREADY_SET_UP,
+            BOTH_SET_UP,
+            HYBRID_EXISTS,
+            LOCAL_EXISTS,
+            BOTH_PROFILES,
+        ] {
             let first = text.split(" / ").next().unwrap_or_default();
             assert!(
                 first

@@ -362,11 +362,12 @@ fn main() -> ExitCode {
         let key_in_env = std::env::var(hybrid::KEY_ENV).is_ok_and(|v| !v.trim().is_empty());
         // The guide runs `local`/`hybrid` with their defaults, so the env files
         // it would write (and `start` would read) are the ones beside this program.
+        // `exists`, like the overwrite refusal in `run_hybrid`.
         let existing = program_dir().map_or_else(
             |_| Existing::default(),
             |dir| Existing {
-                local: dir.join("local-profile.env").is_file(),
-                hybrid: dir.join("hybrid-profile.env").is_file(),
+                local: dir.join("local-profile.env").exists(),
+                hybrid: dir.join("hybrid-profile.env").exists(),
             },
         );
         let code = guide::run(&mut TerminalPrompter, key_in_env, existing, provision);
