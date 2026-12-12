@@ -1252,4 +1252,204 @@ mod topics {
                 .any(|record| record.detail == "kind=idle_observation topic=#1")
         );
     }
+
+    // --- #595: speak about a chosen topic now ---------------------------
+
+    const SPEAK: &str = "initiative.speak_topic";
+
+    fn speak_ingress(capability: Capability) -> LocalControlIngress {
+        LocalControlIngress::new(
+            "operator-control",
+            "operator:local",
+            AuthorizationMethod::SignedLocalApi,
+            BTreeSet::from([capability]),
+            ControlSecret::new(SECRET),
+        )
+        .expect("ingress")
+    }
+
+    fn speak(rig: &mut Rig, n: &str, at_ms: u64) -> crate::operator_control::OperatorResponse {
+        apply_operator_action(
+            &speak_ingress(Capability::InitiativeControl),
+            &mut rig.app,
+            "speak-test",
+            SPEAK,
+            Some(n),
+            &SECRET,
+            at_ms,
+        )
+    }
+
+    #[test]
+    fn speak_now_needs_the_capability_and_a_chat_claim_does_nothing() {
+        let mut rig = topic_rig("一つ目\n二つ目", None);
+        for capability in [Capability::PerformerStop, Capability::PersonaConfigure] {
+            let response = apply_operator_action(
+                &speak_ingress(capability),
+                &mut rig.app,
+                "speak-test",
+                SPEAK,
+                Some("0"),
+                &SECRET,
+                60_000,
+            );
+            assert!(!response.ok);
+            assert_eq!(response.detail, "authentication failed");
+        }
+        let wrong = apply_operator_action(
+            &speak_ingress(Capability::InitiativeControl),
+            &mut rig.app,
+            "speak-test",
+            SPEAK,
+            Some("0"),
+            &[0x11; 32],
+            60_000,
+        );
+        assert!(!wrong.ok);
+        // Chat claiming the capability and the action only is chat.
+        let mut event = chat_event(1);
+        event.payload.remove("intent");
+        event.payload.insert(
+            "text".to_owned(),
+            serde_json::json!("initiative.control initiative.speak_topic 0 now"),
+        );
+        let raw = serde_json::to_vec(&event).expect("event json");
+        rig.app.process_content_bytes(&raw, 1_000, 1).expect("chat");
+        wait_for_generation_completion(&mut rig.app, 1_000);
+        assert!(initiative_requests(&rig.thinking).is_empty());
+        assert_eq!(rig.app.initiative_status().expect("status").fired, 0);
+    }
+
+    #[test]
+    fn speak_now_refuses_a_stale_or_malformed_index_with_a_fixed_reason() {
+        let mut rig = topic_rig("一つ目\n二つ目", None);
+        let out = speak(&mut rig, "2", 60_000);
+        assert!(!out.ok);
+        assert_eq!(out.detail, "not speaking: no topic at that position");
+        for bad in ["-1", "x", "", "1.5"] {
+            let out = speak(&mut rig, bad, 60_000);
+            assert_eq!(
+                (out.ok, out.detail.as_str()),
+                (false, "not a topic position")
+            );
+        }
+        let none = apply_operator_action(
+            &speak_ingress(Capability::InitiativeControl),
+            &mut rig.app,
+            "speak-test",
+            SPEAK,
+            None,
+            &SECRET,
+            60_000,
+        );
+        assert!(!none.ok);
+        // Nothing started or charged.
+        let status = rig.app.initiative_status().expect("status");
+        assert_eq!((status.fired, status.pending), (0, false));
+        assert!(initiative_requests(&rig.thinking).is_empty());
+    }
+
+    #[test]
+    fn speak_now_is_refused_while_the_performer_is_busy_or_muted() {
+        let mut rig = topic_rig("一つ目\n二つ目", None);
+        chat_at(&mut rig.app, 1, 60_000);
+        let busy = speak(&mut rig, "0", 60_000);
+        assert!(!busy.ok);
+        assert_eq!(busy.detail, "not speaking: the performer is busy");
+        wait_for_generation_completion(&mut rig.app, 60_000);
+        assert_eq!(rig.app.initiative_status().expect("status").fired, 0);
+        // A latched mute is refused too (the emergency path stays its own).
+        rig.app
+            .handle_control_reporting(
+                &operator(Capability::PerformerMute, "performer.mute"),
+                200_000,
+            )
+            .expect("mute");
+        let refused = speak(&mut rig, "0", 400_000);
+        assert!(!refused.ok);
+        assert_eq!(refused.detail, "not speaking: the performer is muted");
+        assert!(initiative_requests(&rig.thinking).is_empty());
+    }
+
+    #[test]
+    fn a_second_request_while_one_is_pending_is_refused() {
+        let gate = Arc::new(BlockingGate::default());
+        let list = list("一つ目\n二つ目");
+        let mut rig = rig_built(
+            InitiativeThinking {
+                gate: Some(Arc::clone(&gate)),
+                ..InitiativeThinking::default()
+            },
+            InitiativeConfig::default(),
+            move |app| app.with_topics(TopicsEditor::new(None, false), &list),
+        );
+        let first = speak(&mut rig, "1", 60_000);
+        assert!(first.ok, "{}", first.detail);
+        assert_eq!(first.detail, "speaking about topic #2");
+        gate.wait_until_entered();
+        let second = speak(&mut rig, "0", 60_001);
+        assert!(!second.ok);
+        assert_eq!(
+            second.detail,
+            "not speaking: an initiative is already in progress"
+        );
+        gate.release();
+        wait_for_generation_completion(&mut rig.app, 61_000);
+        assert_eq!(initiative_requests(&rig.thinking).len(), 1);
+        assert_eq!(rig.app.initiative_status().expect("status").fired, 1);
+    }
+
+    #[test]
+    fn speak_now_charges_the_rotation_works_with_the_switch_off_and_names_the_position_only() {
+        let mut rig = topic_rig("話題A\n話題B\n話題C\n話題D", None);
+        let off = operator(Capability::InitiativeControl, "initiative.disable");
+        rig.app
+            .configure_initiative(off.authority(), "initiative.disable", 1_000)
+            .expect("off");
+        let out = speak(&mut rig, "2", 60_000);
+        assert!(out.ok, "{}", out.detail);
+        assert_eq!(out.detail, "speaking about topic #3");
+        wait_for_generation_completion(&mut rig.app, 60_000);
+        rig.app.tick(70_000);
+        rig.app.service_initiative(70_000, 1);
+        let requests = initiative_requests(&rig.thinking);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(topic_of(&requests[0]), Some("話題C"));
+        requests[0].validate().expect("valid");
+        let status = rig.app.initiative_status().expect("status");
+        assert_eq!(status.fired, 1);
+        assert_eq!(status.topics.expect("topics").used, 1);
+        let director = rig.app.initiative_director().expect("director");
+        assert!(
+            director
+                .log()
+                .any(|record| matches!(record.outcome, Outcome::Fired { topic: Some(2), .. }))
+        );
+        // Charged: with the switch back on, the next K = 2 initiatives never
+        // pick the topic that was just spoken, whatever the pass order.
+        let on = operator(Capability::InitiativeControl, "initiative.enable");
+        rig.app
+            .configure_initiative(on.authority(), "initiative.enable", 71_000)
+            .expect("on");
+        for n in 0..3 {
+            let at = 200_000 + n * 70_000;
+            step(&mut rig, at);
+            rig.app.tick(at + 5_000);
+            rig.app.service_initiative(at + 5_000, 1);
+        }
+        let requests = initiative_requests(&rig.thinking);
+        assert_eq!(requests.len(), 4);
+        assert!(requests[1..3].iter().all(|r| topic_of(r) != Some("話題C")));
+        // Audit and response carry the position, never the text.
+        assert!(
+            rig.app
+                .security()
+                .audit()
+                .iter()
+                .any(|record| record.detail.ends_with("topic=#3"))
+        );
+        for record in rig.app.security().audit() {
+            assert!(!record.detail.contains("話題"), "{}", record.detail);
+        }
+    }
 }

@@ -46,6 +46,9 @@ import {
   parseTopicsState,
   topicsView,
   topicsSetBody,
+  topicSpeakBody,
+  topicSpeakResultText,
+  topicSpeakRows,
   topicsGetBody,
   topicsTextFrom,
   topicsResultText,
@@ -2031,6 +2034,27 @@ describe("operator topic list (#87 S2)", () => {
     expect(topicsResultText("reload", true, "x", 200)).toBe("読み込みました");
     expect(topicsResultText("save", false, "topics not changed: more than 32 topics", 409)).toContain("more than 32 topics");
     expect(topicsResultText("reload", false, undefined, 503)).toContain("503");
+  });
+});
+
+describe("speak a chosen topic now (#595)", () => {
+  test("the body carries only the position, never the text", () => {
+    expect(topicSpeakBody(2)).toEqual({ index: 2 });
+    expect(Object.keys(topicSpeakBody(0))).toEqual(["index"]);
+    expect(JSON.stringify(topicSpeakBody(3))).toBe('{"index":3}');
+  });
+
+  test("each saved topic gets a row whose position is its place in the list", () => {
+    const rows = topicSpeakRows(["a", "b", "c"]);
+    expect(rows.map((row) => row.index)).toEqual([0, 1, 2]);
+    expect(rows.map((row) => row.label)).toEqual(["#1", "#2", "#3"]);
+    expect(topicSpeakRows([])).toEqual([]);
+  });
+
+  test("the result line shows the fixed host phrase or the status", () => {
+    expect(topicSpeakResultText(true, "speaking about topic #2", 200)).toContain("#2");
+    expect(topicSpeakResultText(false, "not speaking: the performer is busy", 409)).toContain("busy");
+    expect(topicSpeakResultText(false, undefined, 503)).toContain("503");
   });
 });
 

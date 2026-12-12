@@ -1498,6 +1498,25 @@ export function topicsTextFrom(json: unknown): string | null {
   return text;
 }
 
+export const TOPIC_SPEAK_LABEL = "今これを話す";
+
+/** The body of `POST /api/topics/speak`: the position in the saved list, never the text. */
+export function topicSpeakBody(index: number): { index: number } {
+  return { index };
+}
+
+/** The saved topics as rows, each with the position its button sends (0-based) and a 1-based label. */
+export function topicSpeakRows(saved: readonly string[]): { index: number; label: string; text: string }[] {
+  return saved.map((text, index) => ({ index, label: `#${index + 1}`, text }));
+}
+
+/** The line shown after a speak request; the host's detail is a fixed phrase naming the position at most. */
+export function topicSpeakResultText(ok: boolean, detail: unknown, status: number): string {
+  const raw = typeof detail === "string" ? bounded(detail) : "";
+  if (ok && status === 200) return raw === "" ? "話し始めます" : `話し始めます (${raw})`;
+  return `話せませんでした${raw === "" ? ` (${status})` : `: ${raw}`}`;
+}
+
 /** The line shown after a save or a reload; the host's own text is only a short tail. */
 export function topicsResultText(kind: "save" | "reload", ok: boolean, detail: unknown, status: number): string {
   const raw = typeof detail === "string" ? bounded(detail) : "";
