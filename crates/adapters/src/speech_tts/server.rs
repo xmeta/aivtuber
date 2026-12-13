@@ -54,6 +54,10 @@ pub struct ServerConfig {
     /// removed past it.
     pub max_cache_bytes: u64,
     pub voice: VoiceConfig,
+    /// The prefix of this server's own log lines (`<name>: ok ...`): the
+    /// sidecar's name by default, the backend's for an in-process bridge, so a
+    /// measurement line says which engine spoke.
+    pub log_name: &'static str,
 }
 
 impl ServerConfig {
@@ -70,6 +74,7 @@ impl ServerConfig {
             max_connections: 4,
             max_cache_bytes: 256 * 1024 * 1024,
             voice: VoiceConfig::default(),
+            log_name: super::BACKEND_NAME,
         }
     }
 
@@ -110,6 +115,19 @@ impl ServerConfig {
         }
         self.voice.validate()
     }
+}
+
+/// The per-synthesis measurement line (shown with `AIVTUBER_LOG=verbose`).
+fn ok_line(
+    log_name: &str,
+    chars: usize,
+    audio_ms: impl std::fmt::Display,
+    cache: &str,
+    total_ms: u128,
+) -> String {
+    format!(
+        "{log_name}: ok chars={chars} audio_ms={audio_ms} cache={cache} total_ms={total_ms} style_applied=false"
+    )
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -673,10 +691,14 @@ fn serve_request(inner: &Arc<Inner>, stream: &mut TcpStream) -> Result<Response,
         inner.counters.ok.fetch_add(1, Ordering::Relaxed);
         if crate::log_verbosity::diagnostics_enabled() {
             eprintln!(
-                "local-tts-sidecar: ok chars={} audio_ms={} cache=hit total_ms={} style_applied=false",
-                text.chars().count(),
-                artifact.duration_ms,
-                started.elapsed().as_millis()
+                "{}",
+                ok_line(
+                    config.log_name,
+                    text.chars().count(),
+                    artifact.duration_ms,
+                    "hit",
+                    started.elapsed().as_millis()
+                )
             );
         }
         return Ok(success(&artifact));
@@ -725,9 +747,14 @@ fn serve_request(inner: &Arc<Inner>, stream: &mut TcpStream) -> Result<Response,
             inner.counters.ok.fetch_add(1, Ordering::Relaxed);
             if crate::log_verbosity::diagnostics_enabled() {
                 eprintln!(
-                    "local-tts-sidecar: ok chars={char_count} audio_ms={} cache=miss total_ms={} style_applied=false",
-                    artifact.duration_ms,
-                    started.elapsed().as_millis()
+                    "{}",
+                    ok_line(
+                        config.log_name,
+                        char_count,
+                        artifact.duration_ms,
+                        "miss",
+                        started.elapsed().as_millis()
+                    )
                 );
             }
             Ok(success(&artifact))
@@ -737,7 +764,7 @@ fn serve_request(inner: &Arc<Inner>, stream: &mut TcpStream) -> Result<Response,
                 .counters
                 .deadline_exceeded
                 .fetch_add(1, Ordering::Relaxed);
-            eprintln!("local-tts-sidecar: deadline_exceeded chars={char_count}");
+            eprintln!("{}: deadline_exceeded chars={char_count}", config.log_name);
             Ok(error_response(
                 504,
                 "deadline_exceeded",
@@ -746,7 +773,7 @@ fn serve_request(inner: &Arc<Inner>, stream: &mut TcpStream) -> Result<Response,
         }
         Ok(Err(SynthError::Engine(message))) => {
             inner.counters.engine_errors.fetch_add(1, Ordering::Relaxed);
-            eprintln!("local-tts-sidecar: engine_error {message}");
+            eprintln!("{}: engine_error {message}", config.log_name);
             Ok(error_response(500, "engine_error", "the engine failed"))
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -992,6 +1019,17 @@ mod tests {
 
     fn ok_body(text: &str) -> String {
         json!({"text": text, "style": null, "voice_model": "v", "viseme_mapping": "m"}).to_string()
+    }
+
+    #[test]
+    fn the_measurement_line_names_the_backend_and_defaults_to_the_sidecar() {
+        let config = ServerConfig::new("127.0.0.1:0".parse().unwrap(), "/unused");
+        assert_eq!(config.log_name, "local-tts-sidecar");
+        assert_eq!(
+            ok_line(config.log_name, 12, 2880, "miss", 421),
+            "local-tts-sidecar: ok chars=12 audio_ms=2880 cache=miss total_ms=421 style_applied=false"
+        );
+        assert!(ok_line("speech-cpp", 1, 1, "hit", 0).starts_with("speech-cpp: ok chars=1 "));
     }
 
     #[test]

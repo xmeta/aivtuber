@@ -249,6 +249,7 @@ impl AivisBridge {
     ) -> Result<Self, String> {
         let synth = AivisCloudSynthesizer::new(&settings.config).map_err(|e| e.to_string())?;
         let (handle, tts_endpoint) = start_loopback_bridge(
+            "aivis-cloud",
             synth,
             settings.synth_timeout,
             settings.amplitude_visemes,

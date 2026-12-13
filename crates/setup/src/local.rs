@@ -22,6 +22,7 @@ use crate::extract::{self, Limits};
 use crate::manifest::{Asset, Manifest};
 use crate::prereq::{self, Vulkan};
 use crate::vcruntime;
+use crate::voice::{self, Probe, TtsVoice, VoiceChoice};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -61,6 +62,11 @@ pub struct LocalOptions {
     /// `aivtuber-setup hybrid` (#366): the Thinking role is OpenRouter, so no
     /// llama.cpp and no model are fetched and the env file is the hybrid one.
     pub hybrid: Option<HybridSetup>,
+    /// `--voice`: the bundled Supertonic voice (default) or speech.cpp.
+    pub voice: VoiceChoice,
+    /// What `speech devices` showed. Probed only for `--voice speech-cpp`;
+    /// [`Probe::Missing`] otherwise.
+    pub speech: Probe,
     /// `win32-x64` or `linux-x64`.
     pub platform: String,
     pub download: DownloadConfig,
@@ -396,6 +402,19 @@ pub fn run<W: Write>(
         .into_iter()
         .filter(|w| hybrid.is_none() || !w.starts_with("no Vulkan loader"))
         .collect();
+    // The voice (#601): speech.cpp only when asked for and installed; the
+    // Supertonic files below are fetched either way (they make the starter
+    // audio and are the voice to switch back to).
+    let (tts_voice, voice_warning) = voice::resolve(opts.voice, &opts.speech);
+    match &tts_voice {
+        TtsVoice::Supertonic => ctx.say("  ok        voice: Supertonic (bundled)"),
+        TtsVoice::SpeechCpp(s) => ctx.say(format!(
+            "  ok        voice: Irodori-TTS through speech.cpp at {} (device {})",
+            s.program.display(),
+            s.device.as_deref().unwrap_or("chosen by the worker")
+        )),
+    }
+    summary.warnings.extend(voice_warning);
     for w in &summary.warnings {
         ctx.say(format!("  -> {w}"));
     }
@@ -706,7 +725,7 @@ pub fn run<W: Write>(
                 .api_key
                 .as_ref()
                 .ok_or("no OpenRouter API key was given")?;
-            config::render_hybrid(&paths, &secrets, key, &h.models)
+            config::render_hybrid(&paths, &secrets, key, &h.models, &tts_voice)
         } else {
             let gpu_layers = if flavor == "vulkan" { 99 } else { 0 };
             let llm_setup = LlmSetup {
@@ -717,7 +736,14 @@ pub fn run<W: Write>(
                 parallel: profile.spec.parallel,
                 mode: mode.clone(),
             };
-            config::render(&paths, &secrets, opts.llama_port, gpu_layers, &llm_setup)
+            config::render(
+                &paths,
+                &secrets,
+                opts.llama_port,
+                gpu_layers,
+                &llm_setup,
+                &tts_voice,
+            )
         };
         if mode == LlmMode::Missing && hybrid.is_none() {
             ctx.say("  NOTE      no language model is provisioned (skipped, or not on disk): `start` will refuse until you run this command again without --skip, or pass --llm-endpoint <loopback url>");
@@ -725,10 +751,15 @@ pub fn run<W: Write>(
         let outcome = config::write_env(&opts.env_file, &text, opts.force)?;
         match outcome {
             WriteOutcome::Written => ctx.say(format!("  wrote     {}", opts.env_file.display())),
-            WriteOutcome::KeptExisting => ctx.say(format!(
-                "  kept      {} (it already exists; --force writes a new one with new secrets)",
-                opts.env_file.display()
-            )),
+            WriteOutcome::KeptExisting => {
+                ctx.say(format!(
+                    "  kept      {} (it already exists; --force writes a new one with new secrets)",
+                    opts.env_file.display()
+                ));
+                if tts_voice != TtsVoice::Supertonic {
+                    ctx.say("  NOTE      the kept env file keeps its voice: add --force to write the speech.cpp voice, or edit it as docs/local-profile-quickstart.adoc (speech.cpp section) shows");
+                }
+            }
         }
         summary.env = Some(outcome);
         // #551: a fresh install gets a starter chat-topic list; an existing

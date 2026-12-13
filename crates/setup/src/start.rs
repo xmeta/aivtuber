@@ -527,10 +527,24 @@ pub fn app_model_env(plan: &ModelPlan, settings: &Path) -> Vec<(String, String)>
     ]
 }
 
+/// The app's backend selector (`speechcpp_bridge` and the other bridges).
+const TTS_BACKEND_ENV: &str = "AIVTUBER_TTS_BACKEND";
+
 /// Where the app keeps the voice choice and the API key (#360), layered under
 /// the env file's own values: a setting spelled out there wins. The files are
-/// created by the app on the first change; nothing is written here.
-pub fn app_voice_env(env_file: &Path) -> Vec<(String, String)> {
+/// created by the app on the first change; nothing is written here. When the
+/// env file (or the environment) selects a backend with
+/// `AIVTUBER_TTS_BACKEND`, as `--voice speech-cpp` writes, the app keeps the
+/// panel's voice settings off, so nothing is layered and no notice is printed.
+pub fn app_voice_env(
+    env_file: &Path,
+    env: &BTreeMap<String, String>,
+    process: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    let selected = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty());
+    if selected(env.get(TTS_BACKEND_ENV).cloned()) || selected(process(TTS_BACKEND_ENV)) {
+        return Vec::new();
+    }
     vec![
         (
             "AIVTUBER_VOICE_SETTINGS".to_owned(),
@@ -917,7 +931,8 @@ pub fn start(opts: &StartOptions) -> Result<i32, String> {
     if let Some(value) = log.set {
         env.insert(LOG_ENV.to_owned(), value.to_owned());
     }
-    for (name, value) in app_voice_env(&opts.env_file)
+    let voice_vars = app_voice_env(&opts.env_file, &env, &|name| std::env::var(name).ok());
+    for (name, value) in voice_vars
         .into_iter()
         .chain(app_chat_env(&opts.env_file))
         .chain(app_avatar_env(&opts.env_file))
@@ -1815,7 +1830,7 @@ mod tests {
     #[test]
     fn the_voice_files_sit_beside_the_env_file_and_the_key_is_not_in_the_settings_file() {
         let env_file = Path::new("rel").join("local-profile.env");
-        let pairs = app_voice_env(&env_file);
+        let pairs = app_voice_env(&env_file, &BTreeMap::new(), &|_| None);
         let get = |name: &str| {
             pairs
                 .iter()
@@ -1831,6 +1846,20 @@ mod tests {
         assert_eq!(key.file_name().unwrap(), AIVIS_KEY_FILE);
         assert_ne!(settings, key, "the key has its own file");
         assert_ne!(VOICE_SETTINGS_FILE, MODEL_SETTINGS_FILE);
+    }
+
+    #[test]
+    fn a_selected_backend_gets_no_voice_settings_so_the_app_prints_no_notice() {
+        let env_file = Path::new("rel").join("local-profile.env");
+        let mut env = BTreeMap::new();
+        env.insert("AIVTUBER_TTS_BACKEND".to_owned(), "speech-cpp".to_owned());
+        assert!(app_voice_env(&env_file, &env, &|_| None).is_empty());
+        let from_process =
+            |name: &str| (name == "AIVTUBER_TTS_BACKEND").then(|| "voicevox".to_owned());
+        assert!(app_voice_env(&env_file, &BTreeMap::new(), &from_process).is_empty());
+        let mut empty = BTreeMap::new();
+        empty.insert("AIVTUBER_TTS_BACKEND".to_owned(), " ".to_owned());
+        assert_eq!(app_voice_env(&env_file, &empty, &|_| None).len(), 2);
     }
 
     #[test]

@@ -200,8 +200,10 @@ impl VoicevoxSettings {
 /// Bind the `local-tts-sidecar` server for `synth` on an ephemeral loopback
 /// port and return its handle and the normalized-contract endpoint. Shared by
 /// every in-process TTS backend (VOICEVOX, Aivis Cloud) so there is one bridge
-/// lifecycle and one wire contract.
+/// lifecycle and one wire contract. `log_name` prefixes the server's own
+/// lines, so `voicevox: ok ...` says which engine spoke.
 pub(crate) fn start_loopback_bridge(
+    log_name: &'static str,
     synth: impl Synthesizer,
     synth_timeout: Duration,
     amplitude_visemes: bool,
@@ -217,6 +219,7 @@ pub(crate) fn start_loopback_bridge(
     let mut config =
         ServerConfig::new("127.0.0.1:0".parse().expect("loopback literal"), audio_root);
     config.synth_deadline = synth_timeout;
+    config.log_name = log_name;
     if amplitude_visemes {
         config.viseme_root = Some(pack_root.to_path_buf());
     }
@@ -243,6 +246,7 @@ impl VoicevoxBridge {
     ) -> Result<Self, String> {
         let synth = VoicevoxSynthesizer::new(&settings.config).map_err(|e| e.to_string())?;
         let (handle, tts_endpoint) = start_loopback_bridge(
+            "voicevox",
             synth,
             settings.synth_timeout,
             settings.amplitude_visemes,

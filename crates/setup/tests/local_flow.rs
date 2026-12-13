@@ -9,6 +9,7 @@ use aivtuber_setup::hybrid;
 use aivtuber_setup::local::{self, LocalOptions, exe};
 use aivtuber_setup::manifest::Manifest;
 use aivtuber_setup::prereq::{Report, Vulkan};
+use aivtuber_setup::voice::{Probe, SpeechCpp, VoiceChoice};
 use common::*;
 use std::collections::BTreeSet;
 use std::fs;
@@ -228,6 +229,8 @@ fn options(f: &Fixture) -> LocalOptions {
         llm_endpoint: None,
         bin_dir: None,
         hybrid: None,
+        voice: VoiceChoice::Supertonic,
+        speech: Probe::Missing,
         platform: platform(),
         download: DownloadConfig {
             allow_loopback_http: true,
@@ -313,6 +316,52 @@ fn the_happy_path_provisions_everything_writes_the_env_file_and_prints_duties() 
     // Warnings carry remedies.
     assert!(out.contains("ffmpeg was not found"));
     assert!(!summary.warnings.is_empty());
+}
+
+#[test]
+fn the_speech_cpp_voice_is_written_with_a_gpu_and_supertonic_is_kept_without_speech() {
+    // speech.cpp with a GPU: the backend lines, the sidecar lines commented out,
+    // and the Supertonic files still fetched (starter audio, switching back).
+    let f = fixture("flow-voice-gpu", false);
+    let mut o = options(&f);
+    o.voice = VoiceChoice::SpeechCpp;
+    o.speech = Probe::Gpu(SpeechCpp {
+        program: f.base.join("speech.exe"),
+        device: Some("Vulkan0".into()),
+    });
+    let (r, out) = go(&f, &o);
+    r.unwrap();
+    assert!(o.assets.join("supertonic/voice-dir/tts.json").is_file());
+    let env = env_map(&o.env_file);
+    assert_eq!(env["AIVTUBER_TTS_BACKEND"], "speech-cpp");
+    assert_eq!(
+        env["AIVTUBER_SPEECHCPP_PROGRAM"],
+        f.base.join("speech.exe").display().to_string()
+    );
+    assert_eq!(env["AIVTUBER_SPEECHCPP_DEVICE"], "Vulkan0");
+    assert!(!env.contains_key("AIVTUBER_TTS_SIDECAR"));
+    assert!(!env.contains_key("AIVTUBER_TTS_ENDPOINT"));
+    assert!(
+        out.contains("voice: Irodori-TTS through speech.cpp"),
+        "{out}"
+    );
+
+    // Asked for, but not installed: Supertonic, and how to install it.
+    let f = fixture("flow-voice-missing", false);
+    let mut o = options(&f);
+    o.voice = VoiceChoice::SpeechCpp;
+    let (r, out) = go(&f, &o);
+    let summary = r.unwrap();
+    let env = env_map(&o.env_file);
+    assert!(!env.contains_key("AIVTUBER_TTS_BACKEND"));
+    assert!(env.contains_key("AIVTUBER_TTS_SIDECAR"));
+    assert!(out.contains("speech pull irodori-tts-v5-mf"), "{out}");
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("--voice speech-cpp"))
+    );
 }
 
 #[test]

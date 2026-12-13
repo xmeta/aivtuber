@@ -219,6 +219,7 @@ impl IrodoriBridge {
         settings.config.anchor_dir = audio_root.join(ANCHOR_DIR);
         let synth = IrodoriSynthesizer::new(&settings.config).map_err(|e| e.to_string())?;
         let (handle, tts_endpoint) = start_loopback_bridge(
+            "irodori",
             synth,
             settings.synth_timeout,
             settings.amplitude_visemes,
