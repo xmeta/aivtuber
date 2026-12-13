@@ -20,7 +20,7 @@
 
 use aivtuber_setup::config::HybridSetup;
 use aivtuber_setup::download::DownloadConfig;
-use aivtuber_setup::guide::{self, Existing, Profile, TerminalPrompter};
+use aivtuber_setup::guide::{self, Existing, Profile, SpeechCheck, TerminalPrompter};
 use aivtuber_setup::hybrid;
 use aivtuber_setup::local::{self, LocalOptions};
 use aivtuber_setup::manifest::Manifest;
@@ -207,7 +207,8 @@ fn speech_probe(flag: &str) -> voice::Probe {
     }
 }
 
-fn run_local(args: LocalArgs) -> Result<(), Fail> {
+/// `checked`: the guide's answer, so `speech devices` is not run twice.
+fn run_local(args: LocalArgs, checked: Option<voice::Probe>) -> Result<(), Fail> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -232,7 +233,7 @@ fn run_local(args: LocalArgs) -> Result<(), Fail> {
         bin_dir: args.from_target,
         hybrid: None,
         voice: voice_choice(&args.voice),
-        speech: speech_probe(&args.voice),
+        speech: checked.unwrap_or_else(|| speech_probe(&args.voice)),
         platform: local::host_platform()?,
         download: DownloadConfig::default(),
     };
@@ -253,7 +254,7 @@ fn run_local(args: LocalArgs) -> Result<(), Fail> {
         .map_err(Fail::Message)
 }
 
-fn run_hybrid(args: HybridArgs) -> Result<(), Fail> {
+fn run_hybrid(args: HybridArgs, checked: Option<voice::Probe>) -> Result<(), Fail> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -298,7 +299,7 @@ fn run_hybrid(args: HybridArgs) -> Result<(), Fail> {
         bin_dir: args.from_target,
         hybrid: Some(HybridSetup { api_key, models }),
         voice: voice_choice(&args.voice),
-        speech: speech_probe(&args.voice),
+        speech: checked.unwrap_or_else(|| speech_probe(&args.voice)),
         platform: local::host_platform()?,
         download: DownloadConfig::default(),
     };
@@ -366,7 +367,7 @@ fn exit_code(result: Result<i32, Fail>) -> i32 {
 
 /// Runs the same subcommand a person would type, with all its defaults, by
 /// parsing it: the guide never builds options of its own.
-fn provision(profile: Profile, voice: VoiceChoice) -> i32 {
+fn provision(profile: Profile, voice: VoiceChoice, checked: Option<voice::Probe>) -> i32 {
     let cli = match Cli::try_parse_from([
         "aivtuber-setup",
         profile.subcommand(),
@@ -380,8 +381,8 @@ fn provision(profile: Profile, voice: VoiceChoice) -> i32 {
         }
     };
     let result = match cli.command {
-        Command::Local(args) => run_local(*args).map(|()| 0),
-        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
+        Command::Local(args) => run_local(*args, checked).map(|()| 0),
+        Command::Hybrid(args) => run_hybrid(*args, checked).map(|()| 0),
         Command::Start(_) => unreachable!("the guide runs local or hybrid"),
     };
     exit_code(result)
@@ -406,21 +407,21 @@ fn main() -> ExitCode {
                 hybrid: dir.join("hybrid-profile.env").exists(),
             },
         );
-        // speech.cpp is offered only when it is installed and sees a GPU.
-        let speech = voice::probe();
+        // speech.cpp is offered only when it is installed and sees a GPU; it is
+        // checked only when the answer is used, and once.
         let code = guide::run(
             &mut TerminalPrompter,
             key_in_env,
             existing,
-            &speech,
+            SpeechCheck::new(voice::probe),
             provision,
         );
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Local(args) => run_local(*args).map(|()| 0),
-        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
+        Command::Local(args) => run_local(*args, None).map(|()| 0),
+        Command::Hybrid(args) => run_hybrid(*args, None).map(|()| 0),
         Command::Start(args) => run_start(args).map_err(Fail::Message),
     };
     ExitCode::from(u8::try_from(exit_code(result)).unwrap_or(1))

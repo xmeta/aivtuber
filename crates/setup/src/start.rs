@@ -530,19 +530,39 @@ pub fn app_model_env(plan: &ModelPlan, settings: &Path) -> Vec<(String, String)>
 /// The app's backend selector (`speechcpp_bridge` and the other bridges).
 const TTS_BACKEND_ENV: &str = "AIVTUBER_TTS_BACKEND";
 
+/// The app's in-process TTS backends (`AIVTUBER_TTS_BACKEND`, trimmed and
+/// lower-cased), as its bridges spell them: with one of these the app keeps
+/// the panel's voice settings off. `http` / `normalized-http` select no bridge,
+/// so the voice settings still apply there. Kept in step with the
+/// `is_*_backend_name` functions of crates/app/src/*_bridge.rs.
+const IN_PROCESS_BACKENDS: [&str; 8] = [
+    "voicevox",
+    "aivis-cloud",
+    "aivis",
+    "irodori",
+    "irodori-tts",
+    "speech-cpp",
+    "speechcpp",
+    "speech.cpp",
+];
+
 /// Where the app keeps the voice choice and the API key (#360), layered under
 /// the env file's own values: a setting spelled out there wins. The files are
 /// created by the app on the first change; nothing is written here. When the
-/// env file (or the environment) selects a backend with
-/// `AIVTUBER_TTS_BACKEND`, as `--voice speech-cpp` writes, the app keeps the
+/// backend the app will see (the env file's value, else the environment's)
+/// is an in-process one, as `--voice speech-cpp` writes, the app keeps the
 /// panel's voice settings off, so nothing is layered and no notice is printed.
 pub fn app_voice_env(
     env_file: &Path,
     env: &BTreeMap<String, String>,
     process: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(String, String)> {
-    let selected = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty());
-    if selected(env.get(TTS_BACKEND_ENV).cloned()) || selected(process(TTS_BACKEND_ENV)) {
+    let backend = env
+        .get(TTS_BACKEND_ENV)
+        .cloned()
+        .or_else(|| process(TTS_BACKEND_ENV))
+        .map(|v| v.trim().to_ascii_lowercase());
+    if backend.is_some_and(|b| IN_PROCESS_BACKENDS.contains(&b.as_str())) {
         return Vec::new();
     }
     vec![
@@ -1857,9 +1877,24 @@ mod tests {
         let from_process =
             |name: &str| (name == "AIVTUBER_TTS_BACKEND").then(|| "voicevox".to_owned());
         assert!(app_voice_env(&env_file, &BTreeMap::new(), &from_process).is_empty());
-        let mut empty = BTreeMap::new();
-        empty.insert("AIVTUBER_TTS_BACKEND".to_owned(), " ".to_owned());
-        assert_eq!(app_voice_env(&env_file, &empty, &|_| None).len(), 2);
+        let mut env = BTreeMap::new();
+        env.insert("AIVTUBER_TTS_BACKEND".to_owned(), " Speech.CPP ".to_owned());
+        assert!(app_voice_env(&env_file, &env, &|_| None).is_empty());
+        // No bridge: blank, `http` and `normalized-http` keep the panel's voice
+        // settings, as the app does.
+        for value in [" ", "http", "Normalized-HTTP"] {
+            let mut env = BTreeMap::new();
+            env.insert("AIVTUBER_TTS_BACKEND".to_owned(), value.to_owned());
+            assert_eq!(
+                app_voice_env(&env_file, &env, &|_| None).len(),
+                2,
+                "{value}"
+            );
+        }
+        // The env file's value is the one the app sees.
+        let mut env = BTreeMap::new();
+        env.insert("AIVTUBER_TTS_BACKEND".to_owned(), "http".to_owned());
+        assert_eq!(app_voice_env(&env_file, &env, &from_process).len(), 2);
     }
 
     #[test]

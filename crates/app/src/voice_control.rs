@@ -460,7 +460,7 @@ impl VoiceController {
             None => {
                 let swap = SwapSynthesizer::new(synth);
                 let (handle, endpoint) = crate::voicevox_bridge::start_loopback_bridge(
-                    "aivis-cloud",
+                    aivtuber_adapters::speech_tts::aivis_cloud::LOG_NAME,
                     swap.clone(),
                     self.env.synth_timeout,
                     self.env.amplitude_visemes,

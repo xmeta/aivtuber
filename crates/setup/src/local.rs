@@ -757,7 +757,7 @@ pub fn run<W: Write>(
                     opts.env_file.display()
                 ));
                 if tts_voice != TtsVoice::Supertonic {
-                    ctx.say("  NOTE      the kept env file keeps its voice: add --force to write the speech.cpp voice, or edit it as docs/local-profile-quickstart.adoc (speech.cpp section) shows");
+                    ctx.say("  NOTE      the kept env file keeps its voice: add the speech.cpp lines by hand as docs/local-profile-quickstart.adoc (speech.cpp section) shows, or run again with --force, which writes new secrets and drops your own edits");
                 }
             }
         }

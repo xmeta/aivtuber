@@ -54,6 +54,8 @@ use std::time::{Duration, Instant};
 
 /// `backend_name` recorded in TTS provenance for this backend.
 pub const BACKEND_NAME: &str = "speech-cpp-worker";
+/// The prefix of the loopback bridge's own log lines (`speech-cpp: ok ...`).
+pub const LOG_NAME: &str = "speech-cpp";
 
 /// The worker protocol this module speaks. speech.cpp raises it only when a
 /// caller must change, so another value is refused rather than guessed at.
@@ -270,7 +272,7 @@ impl Worker {
                 command.env_remove(key);
             }
         }
-        for key in ["AIVIS_API", "YOUTUBE_API_KEY"] {
+        for key in ["AIVIS_API", "YOUTUBE_API_KEY", "OPENROUTER_API_KEY"] {
             command.env_remove(key);
         }
         crate::log_verbosity::forward_to_child(&mut command);

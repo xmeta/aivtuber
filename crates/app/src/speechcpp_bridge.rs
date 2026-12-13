@@ -226,7 +226,7 @@ impl SpeechCppBridge {
         let synth = SpeechCppSynthesizer::new(&settings.config).map_err(|e| e.to_string())?;
         let warming = synth.clone();
         let (handle, tts_endpoint) = start_loopback_bridge(
-            "speech-cpp",
+            aivtuber_adapters::speech_tts::speech_cpp::LOG_NAME,
             synth,
             settings.synth_timeout,
             settings.amplitude_visemes,

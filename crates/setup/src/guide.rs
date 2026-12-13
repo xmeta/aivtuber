@@ -157,6 +157,47 @@ pub const SPEECH_CPU_ONLY: &str = "speech.cpp はありますが GPU が見つ�
 /// Shown when speech.cpp is not installed.
 pub const SPEECH_MISSING: &str = "声は標準の Supertonic です。GPU のある PC では speech.cpp を入れると Irodori-TTS の声も選べます（docs/local-profile-quickstart.adoc の speech.cpp の節）。/ The voice is the bundled Supertonic. On a PC with a GPU, installing speech.cpp offers the Irodori-TTS voice too (speech.cpp section of docs/local-profile-quickstart.adoc).";
 
+/// Shown while `speech devices` runs (up to a few seconds).
+pub const SPEECH_CHECKING: &str = "speech.cpp（Irodori-TTS の声）が使えるか確認しています… / Checking whether speech.cpp (the Irodori-TTS voice) can be used...";
+
+/// Shown when a `speech` program is there but does not answer.
+pub const SPEECH_FAILED: &str = "speech.cpp が応答しなかったため、声は標準の Supertonic にします（`speech devices` を実行して原因を確認できます）。/ speech.cpp did not answer, so the voice stays Supertonic (run `speech devices` to see why).";
+
+/// The speech.cpp check, run at most once and only when its answer is used
+/// (`speech devices` can take seconds); its result goes on to provisioning,
+/// so `local`/`hybrid` do not run it again.
+pub struct SpeechCheck<'a> {
+    check: Box<dyn FnMut() -> Probe + 'a>,
+    result: Option<Probe>,
+}
+
+impl<'a> SpeechCheck<'a> {
+    pub fn new(check: impl FnMut() -> Probe + 'a) -> Self {
+        Self {
+            check: Box::new(check),
+            result: None,
+        }
+    }
+
+    /// A check whose answer is known (tests).
+    pub fn fixed(probe: Probe) -> Self {
+        Self::new(move || probe.clone())
+    }
+
+    fn get(&mut self, p: &mut dyn Prompter) -> &Probe {
+        if self.result.is_none() {
+            p.note(SPEECH_CHECKING);
+            self.result = Some((self.check)());
+        }
+        self.result.get_or_insert(Probe::Missing)
+    }
+
+    /// The answer, when it was asked for.
+    pub fn into_result(self) -> Option<Probe> {
+        self.result
+    }
+}
+
 /// Ask, then decide. Refusal returns [`Outcome::Declined`] and nothing else is
 /// asked; cancellation at any prompt returns [`Cancelled`]. Picking OpenRouter
 /// when its env file exists returns [`Outcome::AlreadySetUp`] without a
@@ -165,7 +206,7 @@ pub fn decide(
     p: &mut dyn Prompter,
     key_in_environment: bool,
     existing: Existing,
-    speech: &Probe,
+    speech: &mut SpeechCheck,
 ) -> Result<Outcome, Cancelled> {
     p.note(INTRO);
     if existing.local && existing.hybrid {
@@ -190,14 +231,18 @@ pub fn decide(
         p.note(BOTH_PROFILES);
     }
     // An existing env file is kept, so a voice asked for now would not be
-    // written: nothing is asked then.
+    // written: nothing is asked, and speech.cpp is not even checked, then.
     let voice = if existing.has(profile) {
         VoiceChoice::Supertonic
     } else {
-        match speech {
+        match speech.get(p).clone() {
             Probe::Gpu(s) => p.select_voice(s.device.as_deref().unwrap_or("GPU"))?,
             Probe::CpuOnly(_) => {
                 p.note(SPEECH_CPU_ONLY);
+                VoiceChoice::Supertonic
+            }
+            Probe::Failed(_) => {
+                p.note(SPEECH_FAILED);
                 VoiceChoice::Supertonic
             }
             Probe::Missing => {
@@ -217,15 +262,16 @@ pub fn decide(
 /// process exit code: 0 on refusal or an OpenRouter profile that is already
 /// set up (nothing provisioned), 130 on cancellation
 /// (nothing provisioned), otherwise whatever `provision` returns.
+/// `provision` gets the speech.cpp check's answer when it was made.
 pub fn run(
     p: &mut dyn Prompter,
     key_in_environment: bool,
     existing: Existing,
-    speech: &Probe,
-    provision: impl FnOnce(Profile, VoiceChoice) -> i32,
+    mut speech: SpeechCheck,
+    provision: impl FnOnce(Profile, VoiceChoice, Option<Probe>) -> i32,
 ) -> i32 {
-    match decide(p, key_in_environment, existing, speech) {
-        Ok(Outcome::Proceed(profile, voice)) => provision(profile, voice),
+    match decide(p, key_in_environment, existing, &mut speech) {
+        Ok(Outcome::Proceed(profile, voice)) => provision(profile, voice, speech.into_result()),
         Ok(Outcome::AlreadySetUp(_)) => 0,
         Ok(Outcome::Declined) => {
             p.note("セットアップを実行せずに終了しました。/ Nothing was set up.");
@@ -403,8 +449,8 @@ mod tests {
                 &mut p,
                 false,
                 Existing::default(),
-                &Probe::Missing,
-                |profile, _| {
+                SpeechCheck::fixed(Probe::Missing),
+                |profile, _, _| {
                     ran.push(profile.subcommand());
                     0
                 },
@@ -421,8 +467,8 @@ mod tests {
             &mut p,
             false,
             Existing::default(),
-            &Probe::Missing,
-            |_, _| {
+            SpeechCheck::fixed(Probe::Missing),
+            |_, _, _| {
                 calls += 1;
                 0
             },
@@ -441,8 +487,8 @@ mod tests {
                 &mut p,
                 false,
                 Existing::default(),
-                &Probe::Missing,
-                |_, _| {
+                SpeechCheck::fixed(Probe::Missing),
+                |_, _, _| {
                     calls += 1;
                     0
                 },
@@ -456,8 +502,8 @@ mod tests {
             &mut p,
             false,
             Existing::default(),
-            &Probe::Missing,
-            |_, _| 0,
+            SpeechCheck::fixed(Probe::Missing),
+            |_, _, _| 0,
         );
         assert!(p.asked_confirm.is_empty());
     }
@@ -470,8 +516,8 @@ mod tests {
                 &mut p,
                 false,
                 Existing::default(),
-                &Probe::Missing,
-                |_, _| 1
+                SpeechCheck::fixed(Probe::Missing),
+                |_, _, _| 1
             ),
             1
         );
@@ -480,7 +526,12 @@ mod tests {
     #[test]
     fn the_confirmation_is_asked_for_the_chosen_profile_and_key_source() {
         let mut p = Script::new(Ok(Profile::OpenRouter), Ok(true));
-        let _ = decide(&mut p, true, Existing::default(), &Probe::Missing);
+        let _ = decide(
+            &mut p,
+            true,
+            Existing::default(),
+            &mut SpeechCheck::fixed(Probe::Missing),
+        );
         assert_eq!(p.asked_confirm, vec![(Profile::OpenRouter, true)]);
     }
 
@@ -523,10 +574,16 @@ mod tests {
         };
         let mut p = Script::new(Ok(Profile::OpenRouter), Ok(true));
         let mut calls = 0;
-        let code = run(&mut p, false, existing, &Probe::Missing, |_, _| {
-            calls += 1;
-            0
-        });
+        let code = run(
+            &mut p,
+            false,
+            existing,
+            SpeechCheck::fixed(Probe::Missing),
+            |_, _, _| {
+                calls += 1;
+                0
+            },
+        );
         assert_eq!((code, calls), (0, 0));
         assert!(
             p.asked_confirm.is_empty(),
@@ -546,10 +603,16 @@ mod tests {
         };
         let mut p = Script::new(Ok(Profile::Local), Ok(true));
         let mut ran = Vec::new();
-        let code = run(&mut p, false, existing, &Probe::Missing, |profile, _| {
-            ran.push(profile);
-            0
-        });
+        let code = run(
+            &mut p,
+            false,
+            existing,
+            SpeechCheck::fixed(Probe::Missing),
+            |profile, _, _| {
+                ran.push(profile);
+                0
+            },
+        );
         assert_eq!((code, ran), (0, vec![Profile::Local]));
         assert_eq!(p.asked_confirm, vec![(Profile::Local, false)]);
         assert!(p.notes.iter().any(|n| n == LOCAL_EXISTS));
@@ -576,7 +639,12 @@ mod tests {
         ] {
             let mut p = Script::new(Ok(pick), Ok(true));
             assert_eq!(
-                decide(&mut p, false, existing, &Probe::Missing),
+                decide(
+                    &mut p,
+                    false,
+                    existing,
+                    &mut SpeechCheck::fixed(Probe::Missing)
+                ),
                 Ok(Outcome::Proceed(pick, VoiceChoice::Supertonic))
             );
             assert!(p.notes.iter().any(|n| n == BOTH_PROFILES), "{pick:?}");
@@ -592,7 +660,7 @@ mod tests {
         };
         for pick in [Profile::Local, Profile::OpenRouter] {
             let mut p = Script::new(Ok(pick), Ok(false));
-            let _ = decide(&mut p, false, both, &Probe::Missing);
+            let _ = decide(&mut p, false, both, &mut SpeechCheck::fixed(Probe::Missing));
             assert_eq!(p.notes[1], BOTH_SET_UP, "{pick:?}");
             assert!(!p.notes.iter().any(|n| n == ALREADY_SET_UP), "{pick:?}");
             assert!(p.notes.iter().any(|n| n == BOTH_PROFILES), "{pick:?}");
@@ -603,8 +671,20 @@ mod tests {
     #[test]
     fn a_fresh_install_shows_no_already_set_up_notes() {
         let mut p = Script::new(Ok(Profile::Local), Ok(false));
-        let _ = decide(&mut p, false, Existing::default(), &Probe::Missing);
-        assert_eq!(p.notes, vec![INTRO.to_owned(), SPEECH_MISSING.to_owned()]);
+        let _ = decide(
+            &mut p,
+            false,
+            Existing::default(),
+            &mut SpeechCheck::fixed(Probe::Missing),
+        );
+        assert_eq!(
+            p.notes,
+            vec![
+                INTRO.to_owned(),
+                SPEECH_CHECKING.to_owned(),
+                SPEECH_MISSING.to_owned()
+            ]
+        );
     }
 
     #[test]
@@ -617,6 +697,8 @@ mod tests {
             BOTH_PROFILES,
             SPEECH_CPU_ONLY,
             SPEECH_MISSING,
+            SPEECH_CHECKING,
+            SPEECH_FAILED,
         ] {
             let first = text.split(" / ").next().unwrap_or_default();
             assert!(
@@ -658,8 +740,8 @@ mod tests {
                 &mut p,
                 false,
                 Existing::default(),
-                &gpu,
-                |profile, voice| {
+                SpeechCheck::fixed(gpu.clone()),
+                |profile, voice, _| {
                     ran.push((profile, voice));
                     0
                 },
@@ -674,10 +756,16 @@ mod tests {
         for (probe, note) in [
             (Probe::CpuOnly(speech(None)), SPEECH_CPU_ONLY),
             (Probe::Missing, SPEECH_MISSING),
+            (Probe::Failed("speech".into()), SPEECH_FAILED),
         ] {
             let mut p = Script::new(Ok(Profile::OpenRouter), Ok(true));
             assert_eq!(
-                decide(&mut p, false, Existing::default(), &probe),
+                decide(
+                    &mut p,
+                    false,
+                    Existing::default(),
+                    &mut SpeechCheck::fixed(probe)
+                ),
                 Ok(Outcome::Proceed(
                     Profile::OpenRouter,
                     VoiceChoice::Supertonic
@@ -699,7 +787,7 @@ mod tests {
             &mut p,
             false,
             existing,
-            &Probe::Gpu(speech(Some("Vulkan0"))),
+            &mut SpeechCheck::new(|| panic!("an existing env file needs no check")),
         );
         assert_eq!(
             outcome,
@@ -716,10 +804,48 @@ mod tests {
             &mut p,
             false,
             Existing::default(),
-            &Probe::Gpu(speech(Some("Vulkan0"))),
-            |_, _| 0,
+            SpeechCheck::fixed(Probe::Gpu(speech(Some("Vulkan0")))),
+            |_, _, _| 0,
         );
         assert_eq!(code, EXIT_CANCELLED);
         assert!(p.asked_confirm.is_empty());
+    }
+
+    #[test]
+    fn speech_cpp_is_checked_once_and_its_answer_reaches_provision() {
+        let mut calls = 0;
+        let mut p = Script::new(Ok(Profile::Local), Ok(true));
+        let mut handed = None;
+        let code = run(
+            &mut p,
+            false,
+            Existing::default(),
+            SpeechCheck::new(|| {
+                calls += 1;
+                Probe::Gpu(speech(Some("Vulkan0")))
+            }),
+            |_, voice, probe| {
+                handed = Some((voice, probe));
+                0
+            },
+        );
+        assert_eq!(code, 0);
+        assert_eq!(calls, 1);
+        assert_eq!(
+            handed,
+            Some((
+                VoiceChoice::SpeechCpp,
+                Some(Probe::Gpu(speech(Some("Vulkan0"))))
+            ))
+        );
+        assert!(p.notes.iter().any(|n| n == SPEECH_CHECKING));
+        // The OpenRouter profile already set up asks nothing and checks nothing.
+        let mut p = Script::new(Ok(Profile::OpenRouter), Ok(true));
+        let existing = Existing {
+            local: false,
+            hybrid: true,
+        };
+        let check = SpeechCheck::new(|| panic!("not needed"));
+        assert_eq!(run(&mut p, false, existing, check, |_, _, _| 1), 0);
     }
 }

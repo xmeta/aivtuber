@@ -37,6 +37,8 @@ use std::time::Instant;
 
 /// `backend_name` recorded in TTS provenance for this backend.
 pub const BACKEND_NAME: &str = "voicevox-engine";
+/// The prefix of the loopback bridge's own log lines (`voicevox: ok ...`).
+pub const LOG_NAME: &str = "voicevox";
 
 /// Operator-facing notice printed at startup (S2a decision Q4): the character
 /// is chosen by the operator, and each one has its own terms and credit line.

@@ -36,6 +36,8 @@ use std::time::Instant;
 
 /// `backend_name` recorded in TTS provenance for this backend.
 pub const BACKEND_NAME: &str = "aivis-cloud";
+/// The prefix of the loopback bridge's own log lines (`aivis-cloud: ok ...`).
+pub const LOG_NAME: &str = "aivis-cloud";
 /// Default API origin.
 pub const DEFAULT_ENDPOINT: &str = "https://api.aivis-project.com";
 /// Route of the synthesis call under the origin.

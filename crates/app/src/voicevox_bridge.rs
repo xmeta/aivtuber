@@ -246,7 +246,7 @@ impl VoicevoxBridge {
     ) -> Result<Self, String> {
         let synth = VoicevoxSynthesizer::new(&settings.config).map_err(|e| e.to_string())?;
         let (handle, tts_endpoint) = start_loopback_bridge(
-            "voicevox",
+            voicevox::LOG_NAME,
             synth,
             settings.synth_timeout,
             settings.amplitude_visemes,

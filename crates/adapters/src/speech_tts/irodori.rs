@@ -49,6 +49,8 @@ use std::time::Instant;
 
 /// `backend_name` recorded in TTS provenance for this backend.
 pub const BACKEND_NAME: &str = "irodori-tts-server";
+/// The prefix of the loopback bridge's own log lines (`irodori: ok ...`).
+pub const LOG_NAME: &str = "irodori";
 
 /// The server's routes.
 pub const SPEECH_ROUTE: &str = "v1/audio/speech";

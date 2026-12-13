@@ -12,6 +12,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The `--voice` choice on the command line and in the guide.
@@ -42,13 +43,16 @@ pub struct SpeechCpp {
 }
 
 /// What this machine offers for the speech.cpp voice.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Probe {
     /// Installed and a GPU device is listed: the recommended case.
     Gpu(SpeechCpp),
     /// Installed, but only the CPU is listed: works, slower than real time.
     CpuOnly(SpeechCpp),
-    /// No `speech` program, or it did not answer.
+    /// A `speech` program is there but `speech devices` failed or timed out.
+    Failed(PathBuf),
+    /// No `speech` program.
+    #[default]
     Missing,
 }
 
@@ -56,7 +60,7 @@ impl Probe {
     pub fn speech_cpp(&self) -> Option<&SpeechCpp> {
         match self {
             Self::Gpu(s) | Self::CpuOnly(s) => Some(s),
-            Self::Missing => None,
+            Self::Failed(_) | Self::Missing => None,
         }
     }
 }
@@ -72,6 +76,16 @@ pub enum TtsVoice {
 /// The model the app's speech-cpp backend uses by default.
 pub const MODEL: &str = "irodori-tts-v5-mf";
 
+/// How long `speech devices` may take.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What `speech devices` may print that is read; the rest is ignored.
+const MAX_OUTPUT: u64 = 64 * 1024;
+
+/// Credentials and settings a third-party program has no use for, as for the
+/// app's own speech.cpp worker: every `AIVTUBER_*` variable and these.
+const STRIPPED_VARS: [&str; 3] = ["OPENROUTER_API_KEY", "AIVIS_API", "YOUTUBE_API_KEY"];
+
 /// How to install speech.cpp and fetch the model, for the person to run.
 pub fn install_hint() -> String {
     let install = if cfg!(windows) {
@@ -80,25 +94,32 @@ pub fn install_hint() -> String {
         "curl -fsSL https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.sh | sh"
     };
     format!(
-        "install speech.cpp with its own installer (it checks the archive's SHA-256 and adds `speech` to PATH): `{install}`, open a new terminal, run `speech pull {MODEL}` (about 1.65 GB), then run this command again with --voice speech-cpp (add --force to rewrite an existing env file)"
+        "install speech.cpp with its own installer (it checks the archive's SHA-256 and adds `speech` to PATH): `{install}`, open a new terminal and run `speech pull {MODEL}` (about 1.65 GB). Then add the speech.cpp lines to your env file by hand (docs/local-profile-quickstart.adoc, speech.cpp section), or run this command again with --voice speech-cpp; for an existing env file that also needs --force, which writes new secrets and drops your own edits"
     )
 }
 
-/// Where speech.cpp's installer puts the program: `PATH` first, then the
-/// installer's own folder (`%LOCALAPPDATA%\Programs\speech.cpp\current` on
-/// Windows, `~/.local/bin` elsewhere), for a terminal opened before it ran.
-pub fn find_program(
+/// The `speech` programs to try, in order: the one on `PATH`, then the one in
+/// the installer's own folder (`%LOCALAPPDATA%\Programs\speech.cpp\current` on
+/// Windows, `~/.local/bin` elsewhere), for a terminal opened before the
+/// installer ran or a `PATH` entry that does not work.
+pub fn find_programs(
     path_var: Option<std::ffi::OsString>,
     install_dir: Option<PathBuf>,
     is_file: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if let Some(found) = crate::prereq::find_on_path("speech", path_var) {
+) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Some(on_path) = crate::prereq::find_on_path("speech", path_var) {
         // `PATHEXT` spells the suffix `.EXE`; the env file gets the real name.
-        let plain = found.with_file_name(crate::local::exe("speech"));
-        return Some(if is_file(&plain) { plain } else { found });
+        let plain = on_path.with_file_name(crate::local::exe("speech"));
+        found.push(if is_file(&plain) { plain } else { on_path });
     }
-    let candidate = install_dir?.join(crate::local::exe("speech"));
-    is_file(&candidate).then_some(candidate)
+    if let Some(dir) = install_dir {
+        let candidate = dir.join(crate::local::exe("speech"));
+        if is_file(&candidate) && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    }
+    found
 }
 
 /// The folder speech.cpp's installer writes to on this platform.
@@ -115,24 +136,28 @@ pub fn default_install_dir() -> Option<PathBuf> {
     }
 }
 
-/// The first GPU device of `speech devices` output, whose lines are
-/// `NAME  KIND  DESCRIPTION` (for example `Vulkan0  gpu  NVIDIA ...`).
+/// The GPU device of `speech devices` output, whose lines are
+/// `NAME  KIND  DESCRIPTION` (for example `Vulkan0  gpu  NVIDIA ...`): the
+/// first `gpu` (discrete) row, else the first `igpu` (integrated) one.
 pub fn gpu_device(devices: &str) -> Option<String> {
-    devices.lines().find_map(|line| {
-        let mut words = line.split_whitespace();
-        let name = words.next()?;
-        let kind = words.next()?;
-        let plain = name.chars().all(|c| c.is_ascii_alphanumeric());
-        (kind.eq_ignore_ascii_case("gpu") && plain).then(|| name.to_owned())
-    })
+    let first_of = |wanted: &str| {
+        devices.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next()?;
+            let kind = words.next()?;
+            let plain = name.chars().all(|c| c.is_ascii_alphanumeric());
+            (kind.eq_ignore_ascii_case(wanted) && plain).then(|| name.to_owned())
+        })
+    };
+    first_of("gpu").or_else(|| first_of("igpu"))
 }
 
 /// Runs `speech devices` (it loads no model and fetches nothing) and sorts the
 /// machine into a [`Probe`]. A program that fails or takes longer than
-/// `timeout` counts as missing.
+/// `timeout` is [`Probe::Failed`].
 pub fn probe_program(program: &Path, timeout: Duration) -> Probe {
     let Some(output) = run_with_timeout(program, &["devices"], timeout) else {
-        return Probe::Missing;
+        return Probe::Failed(program.to_path_buf());
     };
     let speech = SpeechCpp {
         program: program.to_path_buf(),
@@ -145,29 +170,49 @@ pub fn probe_program(program: &Path, timeout: Duration) -> Probe {
     }
 }
 
-/// [`find_program`] then [`probe_program`] on this machine.
+/// [`find_programs`] then [`probe_program`] on each until one answers.
 pub fn probe() -> Probe {
-    match find_program(None, default_install_dir(), &|p| p.is_file()) {
-        Some(program) => probe_program(&program, Duration::from_secs(20)),
-        None => Probe::Missing,
-    }
+    probe_first(
+        &find_programs(None, default_install_dir(), &|p| p.is_file()),
+        PROBE_TIMEOUT,
+    )
 }
 
-/// Stdout of a successful run, at most 64 KiB; `None` on failure or timeout
-/// (the child is killed).
+fn probe_first(programs: &[PathBuf], timeout: Duration) -> Probe {
+    let mut first_failure = None;
+    for program in programs {
+        match probe_program(program, timeout) {
+            Probe::Failed(path) => {
+                first_failure.get_or_insert(path);
+            }
+            answered => return answered,
+        }
+    }
+    first_failure.map_or(Probe::Missing, Probe::Failed)
+}
+
+/// Stdout of a successful run, at most [`MAX_OUTPUT`] bytes; `None` on
+/// failure or after `timeout` in all (the child is killed; a grandchild that
+/// keeps the pipe open is not waited for).
 fn run_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+        .stderr(Stdio::null());
+    scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+    let mut child = command.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = Vec::new();
-        let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut text);
-        text
+        let mut limited = stdout.take(MAX_OUTPUT);
+        let _ = limited.read_to_end(&mut text);
+        // Past the cap the rest is drained, so the child never blocks on a
+        // full pipe; it is still bounded by the deadline.
+        let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
+        let _ = sender.send(text);
     });
     let started = Instant::now();
     let status = loop {
@@ -183,19 +228,43 @@ fn run_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> Option<
             }
         }
     };
-    let text = reader.join().ok()?;
+    let text = receiver
+        .recv_timeout(timeout.saturating_sub(started.elapsed()))
+        .ok()?;
     status
         .success()
         .then(|| String::from_utf8_lossy(&text).into_owned())
 }
 
+/// Removes every `AIVTUBER_*` variable of `present` and [`STRIPPED_VARS`]
+/// from what `command` inherits.
+fn scrub_env(command: &mut Command, present: impl Iterator<Item = std::ffi::OsString>) {
+    for key in present {
+        if key.to_string_lossy().starts_with("AIVTUBER_") {
+            command.env_remove(key);
+        }
+    }
+    for key in STRIPPED_VARS {
+        command.env_remove(key);
+    }
+}
+
 /// Decides the voice for `--voice`. Supertonic needs nothing. speech.cpp is
 /// written when the program answered, also on a CPU (it was asked for by
-/// name, so the warning says it is slower than real time); when it is
-/// missing, Supertonic is kept and the warning says how to install it.
+/// name, so the warning says it is slower than real time); otherwise
+/// Supertonic is kept and the warning says why and what to do.
 pub fn resolve(choice: VoiceChoice, probe: &Probe) -> (TtsVoice, Option<String>) {
+    let keep = |why: String| (TtsVoice::Supertonic, Some(why));
     match (choice, probe) {
         (VoiceChoice::Supertonic, _) => (TtsVoice::Supertonic, None),
+        (VoiceChoice::SpeechCpp, Probe::Gpu(s) | Probe::CpuOnly(s))
+            if s.program.to_string_lossy().contains(['\n', '\r']) =>
+        {
+            keep(format!(
+                "--voice speech-cpp: the path of speech.cpp ({:?}) contains a line break and cannot be written to the env file, so it keeps the Supertonic voice; reinstall speech.cpp in a plain folder",
+                s.program
+            ))
+        }
         (VoiceChoice::SpeechCpp, Probe::Gpu(s)) => (TtsVoice::SpeechCpp(s.clone()), None),
         (VoiceChoice::SpeechCpp, Probe::CpuOnly(s)) => (
             TtsVoice::SpeechCpp(s.clone()),
@@ -204,13 +273,16 @@ pub fn resolve(choice: VoiceChoice, probe: &Probe) -> (TtsVoice, Option<String>)
                 s.program.display()
             )),
         ),
-        (VoiceChoice::SpeechCpp, Probe::Missing) => (
-            TtsVoice::Supertonic,
-            Some(format!(
-                "--voice speech-cpp: no `speech` program was found, so the env file keeps the Supertonic voice; {}",
-                install_hint()
-            )),
-        ),
+        (VoiceChoice::SpeechCpp, Probe::Failed(program)) => keep(format!(
+            "--voice speech-cpp: {} did not answer `speech devices` within {} s, so the env file keeps the Supertonic voice; run `speech devices` yourself to see why, or reinstall: {}",
+            program.display(),
+            PROBE_TIMEOUT.as_secs(),
+            install_hint()
+        )),
+        (VoiceChoice::SpeechCpp, Probe::Missing) => keep(format!(
+            "--voice speech-cpp: no `speech` program was found, so the env file keeps the Supertonic voice; {}",
+            install_hint()
+        )),
     }
 }
 
@@ -234,23 +306,142 @@ mod tests {
     }
 
     #[test]
-    fn the_installer_folder_is_used_when_path_has_no_speech() {
-        let empty = std::env::join_paths(Vec::<PathBuf>::new()).unwrap();
-        let dir = PathBuf::from("inst");
-        let expected = dir.join(crate::local::exe("speech"));
-        let found = find_program(Some(empty.clone()), Some(dir.clone()), &|p| p == expected);
-        assert_eq!(found, Some(expected));
+    fn a_discrete_gpu_is_preferred_over_an_integrated_one() {
+        let devices = "Vulkan0 igpu Intel UHD\nVulkan1 gpu NVIDIA RTX\nCPU cpu x\n";
+        assert_eq!(gpu_device(devices).as_deref(), Some("Vulkan1"));
         assert_eq!(
-            find_program(Some(empty.clone()), Some(dir), &|_| false),
-            None
+            gpu_device("Vulkan0 igpu Intel UHD\nCPU cpu x\n").as_deref(),
+            Some("Vulkan0")
         );
-        assert_eq!(find_program(Some(empty), None, &|_| true), None);
     }
 
     #[test]
-    fn a_program_that_does_not_run_is_missing() {
-        let probe = probe_program(Path::new("no-such-speech-program"), Duration::from_secs(2));
-        assert_eq!(probe, Probe::Missing);
+    fn path_comes_first_and_the_installer_folder_is_the_fallback() {
+        let empty = std::env::join_paths(Vec::<PathBuf>::new()).unwrap();
+        let dir = PathBuf::from("inst");
+        let expected = dir.join(crate::local::exe("speech"));
+        let found = find_programs(Some(empty.clone()), Some(dir.clone()), &|p| p == expected);
+        assert_eq!(found, vec![expected]);
+        assert!(find_programs(Some(empty.clone()), Some(dir), &|_| false).is_empty());
+        assert!(find_programs(Some(empty), None, &|_| true).is_empty());
+
+        // Both: PATH first, the installer's copy second.
+        let on_path = crate::test_dir::TestDir::named("aivtuber-voice-path");
+        let name = crate::local::exe("speech");
+        std::fs::write(on_path.join(&name), b"x").unwrap();
+        let path_var = std::env::join_paths([on_path.join("")]).unwrap();
+        let found = find_programs(Some(path_var), Some(PathBuf::from("inst")), &|p| {
+            p.is_file() || p == Path::new("inst").join(&name)
+        });
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1], Path::new("inst").join(&name));
+    }
+
+    #[test]
+    fn a_program_that_does_not_run_has_failed_and_none_at_all_is_missing() {
+        let program = Path::new("no-such-speech-program");
+        let probe = probe_program(program, Duration::from_secs(2));
+        assert_eq!(probe, Probe::Failed(program.to_path_buf()));
+        assert_eq!(probe_first(&[], Duration::from_secs(1)), Probe::Missing);
+        let (voice, warning) = resolve(VoiceChoice::SpeechCpp, &probe);
+        assert_eq!(voice, TtsVoice::Supertonic);
+        let warning = warning.unwrap();
+        assert!(warning.contains("did not answer") && !warning.contains("was found"));
+    }
+
+    #[test]
+    fn a_path_with_a_line_break_is_never_written() {
+        let s = SpeechCpp {
+            program: PathBuf::from("/odd\nAIVTUBER_X=1/speech"),
+            device: Some("Vulkan0".into()),
+        };
+        let (voice, warning) = resolve(VoiceChoice::SpeechCpp, &Probe::Gpu(s));
+        assert_eq!(voice, TtsVoice::Supertonic);
+        assert!(warning.unwrap().contains("line break"));
+    }
+
+    #[test]
+    fn the_hint_leads_with_the_manual_edit_and_says_what_force_costs() {
+        let hint = install_hint();
+        let by_hand = hint.find("by hand").unwrap();
+        let force = hint.find("--force").unwrap();
+        assert!(by_hand < force);
+        assert!(hint.contains("new secrets") && hint.contains("drops your own edits"));
+    }
+
+    #[test]
+    fn the_probe_passes_on_no_setting_or_key_of_the_app() {
+        let mut command = Command::new("speech");
+        scrub_env(
+            &mut command,
+            ["AIVTUBER_CONTROL_SECRET", "PATH", "AIVTUBER_OPENAI_API_KEY"]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        );
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "AIVTUBER_CONTROL_SECRET",
+            "AIVTUBER_OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "AIVIS_API",
+            "YOUTUBE_API_KEY",
+        ] {
+            assert!(removed.iter().any(|r| r.eq_ignore_ascii_case(key)), "{key}");
+        }
+        assert!(!removed.iter().any(|r| r.eq_ignore_ascii_case("PATH")));
+    }
+
+    #[cfg(unix)]
+    mod scripts {
+        use super::super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        #[test]
+        fn a_hang_a_failure_and_a_flood_are_all_bounded() {
+            let dir = crate::test_dir::TestDir::named("aivtuber-voice-scripts");
+            let short = Duration::from_secs(2);
+
+            let hang = script(&dir, "hang", "sleep 30");
+            let started = Instant::now();
+            assert_eq!(probe_program(&hang, short), Probe::Failed(hang.clone()));
+            assert!(started.elapsed() < Duration::from_secs(10));
+
+            // A grandchild that keeps stdout open after the program exits.
+            let held = script(&dir, "held", "sleep 30 &\necho 'Vulkan0 gpu X'");
+            let started = Instant::now();
+            assert_eq!(probe_program(&held, short), Probe::Failed(held.clone()));
+            assert!(started.elapsed() < Duration::from_secs(10));
+
+            let fail = script(&dir, "fail", "echo 'Vulkan0 gpu X'; exit 1");
+            assert_eq!(probe_program(&fail, short), Probe::Failed(fail.clone()));
+
+            // 1 MiB of output: read up to the cap, the rest drained, no hang.
+            let flood = script(
+                &dir,
+                "flood",
+                "echo 'Vulkan0 gpu X'; head -c 1048576 /dev/zero | tr '\\0' 'a'; echo",
+            );
+            let probe = probe_program(&flood, Duration::from_secs(10));
+            assert!(matches!(probe, Probe::Gpu(ref s) if s.device.as_deref() == Some("Vulkan0")));
+
+            // A failing program on PATH falls back to the next one.
+            let ok = script(&dir, "ok", "echo 'Vulkan0 gpu X'");
+            assert!(matches!(
+                probe_first(&[fail.clone(), ok], short),
+                Probe::Gpu(_)
+            ));
+        }
     }
 
     #[test]
