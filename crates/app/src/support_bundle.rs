@@ -147,6 +147,9 @@ pub struct SupportResourceCounters {
     /// location and the logged text are never part of a bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_log: Option<crate::SessionLogStatus>,
+    /// The thinking cue (#82 S1): counters only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_cue: Option<crate::ThinkingCueStatus>,
 }
 
 /// One redacted audit summary line (bounded decision text; never a payload).
@@ -389,6 +392,7 @@ impl SupportBundleBuilder {
             initiative: app.initiative_status(),
             repeats: Some(app.repeat_status()),
             session_log: app.session_log_counters(),
+            thinking_cue: app.thinking_cue_status(),
         };
 
         // Recent incident references from the security runtime's bounded

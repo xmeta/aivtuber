@@ -40,6 +40,7 @@ mod silent_chat_drop_tests;
 mod speech_lifecycle_tests;
 mod streaming_thinking_tests;
 mod thinking_cost_cap_tests;
+mod thinking_cue_tests;
 mod thinking_warmup_tests;
 mod voice_control_tests;
 mod voicevox_tts_tests;

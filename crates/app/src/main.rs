@@ -168,6 +168,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     let thinking_meter = thinking_meter.filter(|_| generative.is_some());
     let affect_judge_stats = affect_judge_stats.filter(|_| generative.is_some());
     let face_settle_baseline = face_settle_baseline.filter(|_| generative.is_some());
+    // #82 S1: a look-away while a reply is generated and nothing has started.
+    // On by default next to a generative path; `AIVTUBER_THINKING_CUE=false`
+    // turns it off, `AIVTUBER_THINKING_CUE_MS` moves the threshold.
+    let thinking_cue_ms = if generative.is_some() && env_bool("AIVTUBER_THINKING_CUE", true)? {
+        Some(env_u64(
+            "AIVTUBER_THINKING_CUE_MS",
+            aivtuber_app::THINKING_CUE_DEFAULT_THRESHOLD_MS,
+        )?)
+    } else {
+        None
+    };
     let adaptation = build_adaptation_runtime(retention)?;
     let scheduler_config = retention.scheduler_config(SchedulerConfig::default());
     let security_config = retention.security_config(SecurityRuntimeConfig::default());
@@ -329,6 +340,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     // keeps the previous fixed behavior.
     if let Some((preset, intensity)) = face_settle_baseline {
         app = app.with_face_settle(preset, intensity);
+    }
+    if let Some(threshold_ms) = thinking_cue_ms {
+        app = app.with_thinking_cue(threshold_ms)?;
     }
     if let Some(controller) = voice_controller {
         if aivtuber_adapters::log_verbosity::diagnostics_enabled() {
