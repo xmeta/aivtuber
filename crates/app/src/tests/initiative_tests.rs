@@ -1454,3 +1454,39 @@ mod topics {
         }
     }
 }
+
+/// #82 S1: nobody waits for an idle initiative, so it never gets a cue, even
+/// when it is generated far past the threshold.
+#[test]
+fn a_slow_idle_initiative_gets_no_thinking_cue() {
+    let gate = Arc::new(BlockingGate::default());
+    let mut rig = rig_built(
+        InitiativeThinking {
+            gate: Some(Arc::clone(&gate)),
+            ..InitiativeThinking::default()
+        },
+        InitiativeConfig::default(),
+        |app| {
+            app.with_thinking_cue(crate::THINKING_CUE_DEFAULT_THRESHOLD_MS)
+                .expect("threshold in bounds")
+        },
+    );
+    rig.app.service_initiative(45_000, 1);
+    gate.wait_until_entered();
+    for now_ms in [47_300, 50_000, 60_000] {
+        rig.app.tick(now_ms);
+    }
+    assert!(
+        !rig.avatar
+            .commands
+            .lock()
+            .expect("avatar log")
+            .iter()
+            .any(|command| matches!(command, AvatarPlaybackCommand::Gaze { .. })),
+        "no cue for an initiative"
+    );
+    let status = rig.app.thinking_cue_status().expect("cue composed");
+    assert_eq!((status.replies, status.shown), (0, 0));
+    gate.release();
+    wait_for_generation_completion(&mut rig.app, 61_000);
+}

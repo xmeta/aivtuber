@@ -56,6 +56,7 @@ mod speech_sidecar;
 mod speechcpp_bridge;
 mod support_bundle;
 mod task_plane;
+mod thinking_cue;
 mod thinking_meter;
 mod thinking_provider;
 mod thinking_warmup;
@@ -152,6 +153,9 @@ pub use speech_sidecar::*;
 pub use speechcpp_bridge::*;
 pub use support_bundle::*;
 pub use task_plane::*;
+pub use thinking_cue::{
+    DEFAULT_THRESHOLD_MS as THINKING_CUE_DEFAULT_THRESHOLD_MS, ThinkingCueStatus,
+};
 pub use thinking_meter::{
     MAX_THINKING_COST_CAP_USD, MeteredThinking, THINKING_COST_CAP_VAR, ThinkingMeter,
     ThinkingUsageStatus, parse_cost_cap_usd,
@@ -1341,6 +1345,8 @@ where
     pending_avatar: PendingAvatar,
     /// Face settle after a reply (#447); `None` composes nothing.
     face_settle: Option<face_settle::FaceSettle>,
+    /// Visual-only cue while a reply is generated (#82 S1); `None` composes nothing.
+    thinking_cue: Option<thinking_cue::ThinkingCue>,
     /// lookahead により論理開始より前にバックエンドへ渡した音声コマンド (#354)。
     early_audio: Vec<AudioPlaybackCommand>,
     /// Text of the audio the output accepted, for the local panel (#335).
@@ -1436,6 +1442,7 @@ where
             pending_audio: PendingAudio::default(),
             pending_avatar: PendingAvatar::default(),
             face_settle: None,
+            thinking_cue: None,
             early_audio: Vec::new(),
             recent_replies: RecentReplies::default(),
             voice_turns: VoiceTurns::default(),
@@ -4936,7 +4943,10 @@ where
             );
 
         match submit {
-            Ok(_) => Ok(GenerationSubmission::Deferred),
+            Ok(generation_id) => {
+                self.begin_thinking_cue(&event, generation_id, at_ms);
+                Ok(GenerationSubmission::Deferred)
+            }
             Err(error) => {
                 // The submit failed; the context (with its reservation) was
                 // moved into the runtime, but `GenerationExecutor::try_submit`
@@ -5746,6 +5756,9 @@ where
         self.performer.scheduler_mut().advance_to(now_ms);
         self.reconcile_early_audio(now_ms);
         self.update_phrase_progress();
+        // Before dispatch: a cue restore must precede, never follow, the
+        // commands of a reply that started this tick (#82).
+        self.service_thinking_cue(now_ms);
         self.dispatch_audio(now_ms);
         self.dispatch_avatar(now_ms);
         self.service_face_settle(now_ms);
@@ -5843,6 +5856,121 @@ where
             baseline_intensity,
         ));
         self
+    }
+
+    /// Show a look-away cue while a chat or operator reply is generated and
+    /// nothing has started after `threshold_ms` (#82 S1). Off unless composed;
+    /// see [`thinking_cue::ThinkingCue`] for the guards and why this bypasses
+    /// the scheduler. `threshold_ms` must be within
+    /// [`thinking_cue::MIN_THRESHOLD_MS`]..=[`thinking_cue::MAX_THRESHOLD_MS`].
+    pub fn with_thinking_cue(mut self, threshold_ms: u64) -> Result<Self, AppError> {
+        if !thinking_cue::threshold_in_bounds(threshold_ms) {
+            return Err(AppError::Generation(format!(
+                "thinking cue threshold must be {}..={} ms",
+                thinking_cue::MIN_THRESHOLD_MS,
+                thinking_cue::MAX_THRESHOLD_MS
+            )));
+        }
+        self.thinking_cue = Some(thinking_cue::ThinkingCue::new(threshold_ms));
+        Ok(self)
+    }
+
+    #[cfg(test)]
+    fn without_thinking_cue_for_test(mut self) -> Self {
+        self.thinking_cue = None;
+        self
+    }
+
+    /// Text-free cue counters for the operator status; `None` unless composed.
+    pub fn thinking_cue_status(&self) -> Option<ThinkingCueStatus> {
+        self.thinking_cue
+            .as_ref()
+            .map(thinking_cue::ThinkingCue::status)
+    }
+
+    /// Start tracking a reply that was just handed to Thinking. An idle
+    /// initiative is not tracked: nobody is waiting for it.
+    fn begin_thinking_cue(&mut self, event: &EventEnvelope, generation_id: u64, at_ms: u64) {
+        if self.thinking_cue.is_none() || self.is_initiative_event(event) {
+            return;
+        }
+        let owed = self
+            .thinking_cue
+            .as_mut()
+            .and_then(|cue| cue.begin(generation_id, at_ms));
+        if let Some(action) = owed {
+            self.execute_thinking_cue(action, at_ms);
+        }
+    }
+
+    fn performer_busy(&self) -> bool {
+        self.performer
+            .scheduler()
+            .items()
+            .iter()
+            .any(|item| matches!(item.status, Status::Queued | Status::Playing))
+            || self
+                .generative
+                .as_ref()
+                .is_some_and(|generative| generative.phrase.has_active_spoken_run())
+    }
+
+    /// Advance the cue on logical time. Runs on the composition thread, never
+    /// in the motor loop, never waits for the model and never touches the
+    /// scheduler, the audio path or the source event.
+    fn service_thinking_cue(&mut self, now_ms: u64) {
+        let Some(tracked) = self
+            .thinking_cue
+            .as_ref()
+            .and_then(|cue| cue.tracked_generation())
+        else {
+            return;
+        };
+        // A cancelled generation is over for the viewer even though its worker
+        // has not returned yet (a stop or a newer line without a reset).
+        let live_generation = self.generative.as_ref().and_then(|generative| {
+            generative
+                .active_generation_id
+                .filter(|_| !generative.cancellation.active_is_cancelled())
+        });
+        let first_phrase_started = self.generative.as_ref().is_some_and(|generative| {
+            generative
+                .phrase
+                .runs
+                .iter()
+                .any(|run| run.generation_id == tracked && run.first_handled)
+        });
+        let view = thinking_cue::CueView {
+            live_generation,
+            first_phrase_started,
+            performer_busy: self.performer_busy(),
+            muted: self.security.is_muted(),
+        };
+        let action = self
+            .thinking_cue
+            .as_mut()
+            .and_then(|cue| cue.observe(now_ms, view));
+        if let Some(action) = action {
+            self.execute_thinking_cue(action, now_ms);
+        }
+    }
+
+    /// Execute one cue gaze directly on the avatar output. A refusal is counted
+    /// and never sets `health.avatar_error`: the cue is decoration.
+    fn execute_thinking_cue(&mut self, action: thinking_cue::CueAction, at_ms: u64) {
+        let result = self.avatar.execute(&AvatarPlaybackCommand::Gaze {
+            generation: 0,
+            at_ms,
+            target: action.gaze_target().to_owned(),
+        });
+        if result.is_err()
+            && let Some(cue) = self.thinking_cue.as_mut()
+        {
+            match action {
+                thinking_cue::CueAction::Show => cue.show_failed(),
+                thinking_cue::CueAction::Restore => cue.restore_failed(),
+            }
+        }
     }
 
     /// Execute the settle step due at `now_ms`, directly on the avatar output,
@@ -6394,6 +6522,10 @@ where
         }
         if let Some(lane) = self.chat_burst.as_mut() {
             lane.clear_ack();
+        }
+        // The reset already neutralised the gaze: no restore is owed (#82).
+        if let Some(cue) = self.thinking_cue.as_mut() {
+            cue.clear();
         }
         match self
             .avatar
