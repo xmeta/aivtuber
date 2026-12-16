@@ -46,11 +46,11 @@
 use serde::{Deserialize, Serialize};
 
 /// How long a reply may be in Thinking with nothing started before the cue
-/// shows. Just above the recorded p95 of first-phrase latency (#82 eval-a1,
-/// direct: p50 1577 ms, p95 2140 ms), so a normal or cached reply never shows
-/// one and only a visibly slower one does. A lower value would flicker a
-/// look-away at replies that start a moment later.
-pub const DEFAULT_THRESHOLD_MS: u64 = 2_200;
+/// shows. Below the recorded median first-phrase latency (#82 eval-a1, direct:
+/// p50 1577 ms, p95 2140 ms), so the cue covers the ordinary wait for a
+/// generated reply, while an almost immediate or cached one shows nothing. The
+/// renderer eases the gaze, so a short cue reads as a glance.
+pub const DEFAULT_THRESHOLD_MS: u64 = 900;
 /// Smallest accepted threshold: below it the cue would fire on normal replies.
 pub const MIN_THRESHOLD_MS: u64 = 500;
 /// Largest accepted threshold.

@@ -330,7 +330,7 @@ fn the_cue_changes_neither_the_audio_nor_the_reply() {
         }
         submit_free_text_line(&mut rig, 1);
         gate.wait_until_entered();
-        for now_ms in [1_000, DEFAULT_THRESHOLD_MS, 3_000, 4_000] {
+        for now_ms in [500, DEFAULT_THRESHOLD_MS, 3_000, 4_000] {
             rig.app.tick(now_ms);
         }
         gate.release();

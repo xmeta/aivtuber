@@ -1466,7 +1466,10 @@ fn a_slow_idle_initiative_gets_no_thinking_cue() {
             ..InitiativeThinking::default()
         },
         InitiativeConfig::default(),
-        |app| app.with_thinking_cue(2_200).expect("threshold in bounds"),
+        |app| {
+            app.with_thinking_cue(crate::THINKING_CUE_DEFAULT_THRESHOLD_MS)
+                .expect("threshold in bounds")
+        },
     );
     rig.app.service_initiative(45_000, 1);
     gate.wait_until_entered();
