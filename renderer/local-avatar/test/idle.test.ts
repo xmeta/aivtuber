@@ -15,6 +15,7 @@ import {
   blinkWeight,
   idlePose,
   saccadeOffset,
+  toModelFrame,
 } from "../src/idle";
 
 const ON = { enabled: true, speaking: 0 } as const;
@@ -239,5 +240,33 @@ describe("switch-off, rest pose, mirroring, speaking", () => {
       expect(idlePose(t, { enabled: true, speaking: 9 })).toEqual(loud);
     }
     expect(extra).toBeGreaterThan(SPEAK_NOD_X * 0.8);
+  });
+});
+
+describe("model frame (#608)", () => {
+  // Rotating a unit vector along the arm's rest direction (+X for a VRM 1.0
+  // left arm, -X for a 0.x one) by the Euler XYZ rotation: the arm tip's y
+  // after the rotation tells whether the arm hangs (y < 0) or is raised.
+  const armTipY = (r: { x: number; y: number; z: number }, armDirX: number): number => {
+    const [cx, sx, cy, sy, cz, sz] = [Math.cos(r.x), Math.sin(r.x), Math.cos(r.y), Math.sin(r.y), Math.cos(r.z), Math.sin(r.z)];
+    // R = Rx * Ry * Rz applied to (armDirX, 0, 0): second row of R times the vector.
+    return armDirX * (cx * sz + sx * sy * cz);
+  };
+  const rest = idlePose(0, OFF);
+  test("VRM 1.0 frame is unchanged", () => {
+    expect(toModelFrame("1", rest.leftUpperArm)).toEqual(rest.leftUpperArm);
+  });
+  test("both arms hang in either VRM version", () => {
+    for (const version of ["0", "1"] as const) {
+      const dir = version === "1" ? 1 : -1; // VRM 0.x left arm points to -X in its native frame
+      expect(armTipY(toModelFrame(version, rest.leftUpperArm), dir)).toBeLessThan(-0.5);
+      expect(armTipY(toModelFrame(version, rest.rightUpperArm), -dir)).toBeLessThan(-0.5);
+    }
+  });
+  test("without the mapping a VRM 0.x arm would be raised", () => {
+    expect(armTipY(rest.leftUpperArm, -1)).toBeGreaterThan(0.5);
+  });
+  test("VRM 0.x mirrors x and z only", () => {
+    expect(toModelFrame("0", { x: 1, y: 2, z: 3 })).toEqual({ x: -1, y: 2, z: -3 });
   });
 });

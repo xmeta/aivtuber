@@ -23,7 +23,7 @@ import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { AvatarState, MAX_STEP_S } from "./avatar-state";
 import { applyFraming, framedObsUrl, FRAMING_PREVIEW, framingPreviewUrl, readFraming } from "./framing";
 import { enableFramingControls } from "./framing-controls";
-import { blinkScaleForHost, idlePose, IDLE_BONES } from "./idle";
+import { blinkScaleForHost, idlePose, IDLE_BONES, toModelFrame, type VrmMetaVersion } from "./idle";
 import { showAvatarProblem } from "./page-problem";
 import { EXPRESSIONS, GAZE_ANGLES, PROFILE_ID, VISEME_EXPRESSIONS } from "./profile";
 import { connectRenderer } from "./renderer-connection";
@@ -150,12 +150,14 @@ function applyToModel(model: VRM, dt: number): void {
   // Rest pose and idle motion. Optional VRM bones may be absent: skip them.
   // The host-commanded gesture head pose is always added on top.
   const hostHead = state.headPose();
+  const version: VrmMetaVersion = model.meta.metaVersion === "0" ? "0" : "1";
   for (const name of IDLE_BONES) {
     const bone = model.humanoid.getNormalizedBoneNode(name);
     if (bone === null) continue;
     const r = idle[name];
-    if (name === "head") bone.rotation.set(r.x + hostHead.x, r.y + hostHead.y, r.z);
-    else bone.rotation.set(r.x, r.y, r.z);
+    // Host head pose is authored in the same VRM 1.0 frame as the idle pose.
+    const f = toModelFrame(version, name === "head" ? { x: r.x + hostHead.x, y: r.y + hostHead.y, z: r.z } : r);
+    bone.rotation.set(f.x, f.y, f.z);
   }
   model.update(dt);
 }

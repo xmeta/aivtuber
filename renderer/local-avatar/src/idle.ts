@@ -15,6 +15,10 @@
 //   shoulder    z = lift (left +, right -)
 //   chest/spine x negative = lean back (inhale)
 // Rotations are Euler XYZ radians, applied as absolute local rotations.
+// The table above is the VRM 1.0 frame. three-vrm's normalized bones of a
+// VRM 0.x model keep the file's native frame (facing -Z, character-left on
+// -X; `VRMUtils.rotateVRM0` only turns the scene root), so there the X and Z
+// axes are mirrored: see `toModelFrame`.
 //
 // Disabled: the REST POSE still applies (it replaces the old stiff A-pose and
 // is not motion); only the time-varying motion, the blink and the gaze
@@ -235,6 +239,19 @@ export function saccadeOffset(tS: number): { yaw: number; pitch: number } {
   const next = saccadeValue(k);
   const a = smoothstep((tS - changeAt) / SACCADE_RAMP_S);
   return { yaw: prev.yaw + (next.yaw - prev.yaw) * a, pitch: prev.pitch + (next.pitch - prev.pitch) * a };
+}
+
+// ---- model frame ----------------------------------------------------------------
+
+/// VRM metaVersion as reported by three-vrm ("0" for VRM 0.x, "1" for 1.0).
+export type VrmMetaVersion = "0" | "1";
+
+/// Expresses a rotation authored in the VRM 1.0 frame in the model's own
+/// normalized-bone frame. VRM 0.x models are that frame turned 180 degrees
+/// about Y, which negates the X and Z components of an Euler rotation and
+/// leaves Y alone. Without this a 0.x model's arms (z) swing up, not down.
+export function toModelFrame(version: VrmMetaVersion, r: Vec3): Vec3 {
+  return version === "0" ? { x: -r.x, y: r.y, z: -r.z } : { x: r.x, y: r.y, z: r.z };
 }
 
 // ---- pose ---------------------------------------------------------------------
