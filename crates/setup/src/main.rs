@@ -4,11 +4,11 @@
 //!                        [--skip llama,llm,vad,stt,tts,avatar,audio]
 //!                        [--root DIR] [--assets DIR] [--env-file FILE] [--llama-port N]
 //!                        [--profile default|perception] [--llm-endpoint URL]
-//!                        [--with-model ID]...
+//!                        [--with-model ID]... [--voice supertonic|speech-cpp]
 //!                        [--from-target CARGO_TARGET_DIR]
 //!   aivtuber-setup hybrid [--model ID]... [--check-key] [--dry-run] [--offline] [--force]
 //!                         [--skip steps] [--root DIR] [--assets DIR] [--env-file FILE]
-//!                         [--from-target CARGO_TARGET_DIR]
+//!                         [--from-target CARGO_TARGET_DIR] [--voice supertonic|speech-cpp]
 //!                         (the OpenRouter key is read from OPENROUTER_API_KEY or a masked prompt)
 //!   aivtuber-setup start [--env-file FILE] [--dry-run] [--verbose] [--voice-input on|off] [--open]
 //!   aivtuber-setup          (no arguments, all of stdin/stdout/stderr on a terminal: a guide
@@ -20,13 +20,14 @@
 
 use aivtuber_setup::config::HybridSetup;
 use aivtuber_setup::download::DownloadConfig;
-use aivtuber_setup::guide::{self, Existing, Profile, TerminalPrompter};
+use aivtuber_setup::guide::{self, Existing, Profile, SpeechCheck, TerminalPrompter};
 use aivtuber_setup::hybrid;
 use aivtuber_setup::local::{self, LocalOptions};
 use aivtuber_setup::manifest::Manifest;
 use aivtuber_setup::prereq;
 use aivtuber_setup::start::{self, StartOptions};
 use aivtuber_setup::vcruntime;
+use aivtuber_setup::voice::{self, VoiceChoice};
 use clap::{Parser, Subcommand};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -89,6 +90,11 @@ struct HybridArgs {
     /// Developers: run from a source checkout; see `local --from-target`.
     #[arg(long)]
     from_target: Option<PathBuf>,
+    /// The voice: supertonic (bundled, default) or speech-cpp (Irodori-TTS through a
+    /// speech.cpp you installed with its own installer; recommended with a GPU). Without
+    /// speech.cpp on this machine the env file keeps Supertonic and says how to install it.
+    #[arg(long, value_parser = ["supertonic", "speech-cpp"], default_value = "supertonic")]
+    voice: String,
 }
 
 #[derive(clap::Args)]
@@ -138,6 +144,11 @@ struct LocalArgs {
     /// Loopback port for llama-server.
     #[arg(long, default_value_t = aivtuber_setup::config::DEFAULT_LLAMA_PORT)]
     llama_port: u16,
+    /// The voice: supertonic (bundled, default) or speech-cpp (Irodori-TTS through a
+    /// speech.cpp you installed with its own installer; recommended with a GPU). Without
+    /// speech.cpp on this machine the env file keeps Supertonic and says how to install it.
+    #[arg(long, value_parser = ["supertonic", "speech-cpp"], default_value = "supertonic")]
+    voice: String,
 }
 
 #[derive(clap::Args)]
@@ -180,7 +191,24 @@ fn program_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "cannot find the directory of this program; pass --root".to_owned())
 }
 
-fn run_local(args: LocalArgs) -> Result<(), Fail> {
+fn voice_choice(flag: &str) -> VoiceChoice {
+    if flag == VoiceChoice::SpeechCpp.flag() {
+        VoiceChoice::SpeechCpp
+    } else {
+        VoiceChoice::Supertonic
+    }
+}
+
+/// `speech devices` runs only when speech.cpp was asked for.
+fn speech_probe(flag: &str) -> voice::Probe {
+    match voice_choice(flag) {
+        VoiceChoice::SpeechCpp => voice::probe(),
+        VoiceChoice::Supertonic => voice::Probe::Missing,
+    }
+}
+
+/// `checked`: the guide's answer, so `speech devices` is not run twice.
+fn run_local(args: LocalArgs, checked: Option<voice::Probe>) -> Result<(), Fail> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -204,6 +232,8 @@ fn run_local(args: LocalArgs) -> Result<(), Fail> {
         llm_endpoint: args.llm_endpoint,
         bin_dir: args.from_target,
         hybrid: None,
+        voice: voice_choice(&args.voice),
+        speech: checked.unwrap_or_else(|| speech_probe(&args.voice)),
         platform: local::host_platform()?,
         download: DownloadConfig::default(),
     };
@@ -224,7 +254,7 @@ fn run_local(args: LocalArgs) -> Result<(), Fail> {
         .map_err(Fail::Message)
 }
 
-fn run_hybrid(args: HybridArgs) -> Result<(), Fail> {
+fn run_hybrid(args: HybridArgs, checked: Option<voice::Probe>) -> Result<(), Fail> {
     let root = match (args.root, &args.from_target) {
         (Some(r), _) => r,
         (None, Some(_)) => std::env::current_dir()
@@ -268,6 +298,8 @@ fn run_hybrid(args: HybridArgs) -> Result<(), Fail> {
         llm_endpoint: None,
         bin_dir: args.from_target,
         hybrid: Some(HybridSetup { api_key, models }),
+        voice: voice_choice(&args.voice),
+        speech: checked.unwrap_or_else(|| speech_probe(&args.voice)),
         platform: local::host_platform()?,
         download: DownloadConfig::default(),
     };
@@ -335,8 +367,13 @@ fn exit_code(result: Result<i32, Fail>) -> i32 {
 
 /// Runs the same subcommand a person would type, with all its defaults, by
 /// parsing it: the guide never builds options of its own.
-fn provision(profile: Profile) -> i32 {
-    let cli = match Cli::try_parse_from(["aivtuber-setup", profile.subcommand()]) {
+fn provision(profile: Profile, voice: VoiceChoice, checked: Option<voice::Probe>) -> i32 {
+    let cli = match Cli::try_parse_from([
+        "aivtuber-setup",
+        profile.subcommand(),
+        "--voice",
+        voice.flag(),
+    ]) {
         Ok(cli) => cli,
         Err(e) => {
             eprintln!("aivtuber-setup: {e}");
@@ -344,8 +381,8 @@ fn provision(profile: Profile) -> i32 {
         }
     };
     let result = match cli.command {
-        Command::Local(args) => run_local(*args).map(|()| 0),
-        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
+        Command::Local(args) => run_local(*args, checked).map(|()| 0),
+        Command::Hybrid(args) => run_hybrid(*args, checked).map(|()| 0),
         Command::Start(_) => unreachable!("the guide runs local or hybrid"),
     };
     exit_code(result)
@@ -370,13 +407,21 @@ fn main() -> ExitCode {
                 hybrid: dir.join("hybrid-profile.env").exists(),
             },
         );
-        let code = guide::run(&mut TerminalPrompter, key_in_env, existing, provision);
+        // speech.cpp is offered only when it is installed and sees a GPU; it is
+        // checked only when the answer is used, and once.
+        let code = guide::run(
+            &mut TerminalPrompter,
+            key_in_env,
+            existing,
+            SpeechCheck::new(voice::probe),
+            provision,
+        );
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Local(args) => run_local(*args).map(|()| 0),
-        Command::Hybrid(args) => run_hybrid(*args).map(|()| 0),
+        Command::Local(args) => run_local(*args, None).map(|()| 0),
+        Command::Hybrid(args) => run_hybrid(*args, None).map(|()| 0),
         Command::Start(args) => run_start(args).map_err(Fail::Message),
     };
     ExitCode::from(u8::try_from(exit_code(result)).unwrap_or(1))

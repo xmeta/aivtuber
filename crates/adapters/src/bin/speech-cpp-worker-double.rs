@@ -14,7 +14,7 @@
 //! * `deaf`             like `slow`, but ignore `cancel` (it still ends after 5 s).
 //! * `hang`             never answer a synthesis but the anchor, and ignore `cancel`.
 //! * `secrets`          answer every synthesis with an error whose code says
-//!   whether any `AIVTUBER_*` variable reached the worker.
+//!   whether any `AIVTUBER_*` variable or API key reached the worker.
 //! * `garbage`          answer a synthesis with a line that is not JSON.
 //! * `crash`            exit 3 on the second synthesis (the anchor is the first).
 //! * `error`            answer every synthesis but the anchor with an error.
@@ -151,7 +151,13 @@ fn main() {
                     continue;
                 }
                 if mode == "secrets" && !anchor {
-                    let leaked = std::env::vars().any(|(k, _)| k.starts_with("AIVTUBER_"));
+                    let leaked = std::env::vars().any(|(k, _)| {
+                        k.starts_with("AIVTUBER_")
+                            || matches!(
+                                k.as_str(),
+                                "OPENROUTER_API_KEY" | "AIVIS_API" | "YOUTUBE_API_KEY"
+                            )
+                    });
                     let code = if leaked { "env_leaked" } else { "env_clean" };
                     emit(
                         &out,
