@@ -117,6 +117,11 @@ pub const LOG_CAPACITY: usize = 32;
 pub const RECENT_TEXTS_MAX: usize = 3;
 /// Characters kept per remembered text and per reply summary.
 pub const TEXT_MAX_CHARS: usize = 160;
+/// Opening clauses of the performer's own recent initiative lines remembered
+/// (#607), a longer window than [`RECENT_TEXTS_MAX`] so an opener stays rare.
+/// Bounded so the joined avoid-list (`OPENER_MAX_CHARS` each plus separators)
+/// always fits one [`TEXT_MAX_CHARS`] data item.
+pub const RECENT_OPENERS_MAX: usize = 10;
 /// Most recently used topics remembered; the no-repeat window K is
 /// `min(TOPIC_RECENT_MAX, topics / 2)`.
 pub const TOPIC_RECENT_MAX: usize = 5;
@@ -378,6 +383,8 @@ pub struct InitiativeDirector {
     pending: Option<Pending>,
     last_suppression: Option<Suppression>,
     recent_texts: VecDeque<String>,
+    /// The opening clause of each of the last [`RECENT_OPENERS_MAX`] lines.
+    recent_openers: VecDeque<String>,
     /// The operator's topic list (at most `MAX_TOPICS`).
     topics: Vec<String>,
     /// Topic indexes not yet used in the current pass, in this pass's order.
@@ -407,6 +414,7 @@ impl InitiativeDirector {
             pending: None,
             last_suppression: None,
             recent_texts: VecDeque::new(),
+            recent_openers: VecDeque::new(),
             topics: Vec::new(),
             topic_order: Vec::new(),
             topic_pass: 0,
@@ -468,6 +476,13 @@ impl InitiativeDirector {
         self.recent_texts.iter().map(String::as_str)
     }
 
+    /// Opening clauses of the last [`RECENT_OPENERS_MAX`] remembered lines,
+    /// oldest first (repeats kept: the window counts lines, not distinct
+    /// openers). Empty openers are never stored.
+    pub fn recent_openers(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.recent_openers.iter().map(String::as_str)
+    }
+
     /// The operator toggle. Turning it off cancels nothing by itself; the host
     /// preempts a pending initiative separately.
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -498,6 +513,7 @@ impl InitiativeDirector {
         self.refire_from_ms = None;
         self.window.clear();
         self.recent_texts.clear();
+        self.recent_openers.clear();
         self.recent_topics.clear();
         self.topic_order.clear();
         self.stop_hold_until_ms = None;
@@ -828,6 +844,13 @@ impl InitiativeDirector {
         if text.is_empty() {
             return;
         }
+        let opener = opener_of(&text);
+        if !opener.is_empty() {
+            if self.recent_openers.len() == RECENT_OPENERS_MAX {
+                self.recent_openers.pop_front();
+            }
+            self.recent_openers.push_back(opener);
+        }
         // A text already remembered becomes the newest, never a duplicate.
         self.recent_texts.retain(|seen| *seen != text);
         if self.recent_texts.len() == RECENT_TEXTS_MAX {
@@ -925,8 +948,9 @@ pub fn mint_event(
 /// The typed, bounded Thinking request for one initiative.
 ///
 /// `topic` is the operator's chosen topic (an `operator_curated` item, data
-/// like the character sheet) and `recent_initiatives` the performer's own
-/// earlier initiative texts; the latter are cut to [`TEXT_MAX_CHARS`] and
+/// like the character sheet), `recent_initiatives` the performer's own
+/// earlier initiative texts and `openers` the opening clauses of a longer run
+/// of its lines ([`InitiativeDirector::recent_openers`]); the texts are cut to [`TEXT_MAX_CHARS`] and
 /// capped in number, and travel as data items, never in `input`. There are no
 /// reply summaries (#87 S2), no raw history map, no viewer text and no event
 /// payload.
@@ -935,6 +959,7 @@ pub fn build_request(
     kind: InitiativeKind,
     topic: Option<&str>,
     recent_initiatives: &[String],
+    openers: &[String],
 ) -> Result<ThinkingRequest, DomainValidationError> {
     let mut curated = Vec::new();
     if let Some(topic) = topic {
@@ -945,8 +970,10 @@ pub fn build_request(
         curated.push(data_item("recent_initiative", text));
     }
     // The model does not compare its own openers unprompted, so the first
-    // clause of each retained line is also listed on its own (#597).
-    let openers = recent_openers(recent_initiatives.iter().skip(skip).map(String::as_str));
+    // clause of each retained line is also listed on its own (#597), over a
+    // longer window than the lines themselves (#607).
+    let skip_openers = openers.len().saturating_sub(RECENT_OPENERS_MAX);
+    let openers = distinct(openers.iter().skip(skip_openers).map(String::as_str));
     if !openers.is_empty() {
         curated.push(data_item("recent_openers", &openers.join(" / ")));
     }
@@ -997,17 +1024,15 @@ pub fn opener_of(text: &str) -> String {
     clause.trim().chars().take(OPENER_MAX_CHARS).collect()
 }
 
-/// Distinct non-empty openers of `texts`, oldest first. The performer's own
-/// gated output only; bounded by the caller's text count.
-pub fn recent_openers<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut openers: Vec<String> = Vec::new();
-    for text in texts {
-        let opener = opener_of(text);
-        if !opener.is_empty() && !openers.contains(&opener) {
-            openers.push(opener);
+/// `items` without empty entries or repeats, oldest first.
+fn distinct<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !item.is_empty() && !out.iter().any(|seen| seen == item) {
+            out.push(item.to_owned());
         }
     }
-    openers
+    out
 }
 
 /// `text` cut to [`TEXT_MAX_CHARS`] characters.
@@ -1799,6 +1824,7 @@ mod tests {
             InitiativeKind::AudienceQuestion,
             Some("好きな食べ物"),
             &many,
+            &many,
         )
         .expect("a bounded request validates");
         assert_eq!(
@@ -1836,7 +1862,7 @@ mod tests {
         assert_eq!(openers.source, ThinkingContextSource::RecentInteraction);
         assert_ne!(openers.trust_level, TrustLevel::Trusted);
         // With no topic the request is just the closed kind and the avoid-list.
-        let bare = build_request(&event, InitiativeKind::IdleObservation, None, &[])
+        let bare = build_request(&event, InitiativeKind::IdleObservation, None, &[], &[])
             .expect("a bare request validates");
         assert!(bare.curated_context.is_empty());
     }
@@ -1852,8 +1878,8 @@ mod tests {
         assert_eq!(opener_of(&long).chars().count(), OPENER_MAX_CHARS);
         assert_eq!(opener_of("、先頭が区切り"), "");
         assert_eq!(opener_of("   "), "");
-        let texts = ["ふと、a", "ふと、b", "そういえば、c", "、d"];
-        assert_eq!(recent_openers(texts), vec!["ふと", "そういえば"]);
+        let texts = ["ふと", "ふと", "そういえば", ""];
+        assert_eq!(distinct(texts), vec!["ふと", "そういえば"]);
     }
 
     #[test]
@@ -1864,25 +1890,49 @@ mod tests {
             "ふと、二".to_owned(),
             "ねえ、三".to_owned(),
         ];
-        let request =
-            build_request(&event, InitiativeKind::IdleObservation, None, &recent).expect("valid");
+        let openers: Vec<String> = ["ふと", "ふと", "ねえ"].map(str::to_owned).to_vec();
+        let request = build_request(
+            &event,
+            InitiativeKind::IdleObservation,
+            None,
+            &recent,
+            &openers,
+        )
+        .expect("valid");
         assert_eq!(request.curated_context.len(), 4);
         assert_eq!(
             request.curated_context[3].text,
             "recent_openers: ふと / ねえ"
         );
-        let none = build_request(
-            &event,
-            InitiativeKind::IdleObservation,
-            None,
-            &["、x".to_owned()],
-        )
-        .expect("valid");
+        let none = build_request(&event, InitiativeKind::IdleObservation, None, &recent, &[])
+            .expect("valid");
         assert!(
             none.curated_context
                 .iter()
                 .all(|i| !i.text.starts_with("recent_openers"))
         );
+    }
+
+    /// #607: openers outlive the three retained lines, in a bounded ring, and
+    /// the avoid-list always fits one data item untruncated.
+    #[test]
+    fn openers_are_remembered_over_a_longer_bounded_window_than_the_lines() {
+        let mut d = InitiativeDirector::new(InitiativeConfig::default(), 0);
+        for i in 0..(RECENT_OPENERS_MAX + 5) {
+            d.remember_text(&format!("{i:02}{}、本文", "あ".repeat(OPENER_MAX_CHARS)));
+        }
+        d.remember_text("、区切りで始まる");
+        assert_eq!(d.recent_texts().len(), RECENT_TEXTS_MAX);
+        assert_eq!(d.recent_openers().len(), RECENT_OPENERS_MAX);
+        let ring: Vec<String> = d.recent_openers().map(str::to_owned).collect();
+        let event = mint_event("initiative-000001", InitiativeKind::IdleObservation, 0, 1);
+        let request = build_request(&event, InitiativeKind::IdleObservation, None, &[], &ring)
+            .expect("valid");
+        let item = request.curated_context.last().expect("openers");
+        let joined = item.text.trim_start_matches("recent_openers: ");
+        assert_eq!(joined, ring.join(" / "), "nothing cut by bounded_chars");
+        d.clear();
+        assert_eq!(d.recent_openers().count(), 0);
     }
 
     #[test]
