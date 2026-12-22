@@ -198,6 +198,10 @@ pub struct OperatorStatusSnapshot {
     /// writes and counters. Never any logged text. Absent unless composed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_log: Option<crate::SessionLogStatus>,
+    /// The thinking cue (#82 S1): counters only, never text. Absent unless
+    /// composed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_cue: Option<crate::ThinkingCueStatus>,
 }
 
 /// Operator-visible, text-free perception status: whether it is running, why
@@ -272,6 +276,7 @@ impl OperatorStatusSnapshot {
             initiative: app.initiative_status(),
             repeats: Some(app.repeat_status()),
             session_log: app.session_log_status(),
+            thinking_cue: app.thinking_cue_status(),
         }
     }
 }

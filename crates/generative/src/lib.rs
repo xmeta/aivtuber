@@ -378,6 +378,16 @@ impl GenerationCancellationRegistry {
         true
     }
 
+    /// Whether the active generation was cancelled (its worker may not have
+    /// returned yet). `false` when none is active.
+    pub fn active_is_cancelled(&self) -> bool {
+        self.active
+            .lock()
+            .expect("generation registry lock")
+            .as_ref()
+            .is_some_and(|active| active.token.is_cancelled())
+    }
+
     pub fn finish(&self, event_id: &str) {
         let mut guard = self.active.lock().expect("generation registry lock");
         if guard
