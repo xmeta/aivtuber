@@ -1,6 +1,6 @@
 [package]
 name = "aivtuber-chibi"
-description = "chibi-tts + chibi-yomi native runtime: vendored, pinned subset of simulacra-inc/chibi-runtime (Apache-2.0) plus the Japanese front end (issue #611)"
+description = "chibi-tts + chibi-yomi native runtime (and Mecari as an optional reader): vendored, pinned subset of simulacra-inc/chibi-runtime (Apache-2.0) plus the Japanese front end (issue #611)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,10 @@ publish.workspace = true
 # NFKC before chibi-yomi reads a sentence. Already in Cargo.lock through
 # aivtuber-adapters (screen captions); no new package.
 icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
+# Runs the WebAssembly build of Google's Mecari, the optional reader (issue
+# #616), in this process. An interpreter: no JIT and no executable memory.
+# `wat` and the other default features are left out.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
 
 [dev-dependencies]
 # Reads the front-end golden vectors.

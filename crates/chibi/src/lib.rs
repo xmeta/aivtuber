@@ -13,9 +13,10 @@
 //! chibi-yomi's reading into chibi-tts's input; it has no Rust form).
 //!
 //! The only way to speak is [`ChibiEngine`], and it cannot be built without a
-//! chibi-yomi model and its dictionary: every line goes text -> chibi-yomi
-//! reading -> chibi-tts. There is no path from raw text to chibi-tts.
-//! Nothing here reads a file, opens a socket or spawns a thread.
+//! reader: every line goes text -> reading -> chibi-tts. The reader is
+//! chibi-yomi with its dictionary, or (issue #616) Google's Mecari run as
+//! WebAssembly in this process (`mecari`). There is no path from raw text to
+//! chibi-tts. Nothing here reads a file, opens a socket or spawns a thread.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[rustfmt::skip]
@@ -30,6 +31,7 @@ mod yomi;
 
 mod engine;
 mod frontend;
+mod mecari;
 
 pub use engine::{ChibiEngine, LoadError, MAX_UTTERANCES, SynthesizeError};
 pub use frontend::{Frontend, Input, PEAK, finished, limit_peak, sentences, shorter};

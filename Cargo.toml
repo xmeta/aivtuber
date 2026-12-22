@@ -32,3 +32,8 @@ rust-version = "1.98"
 # Members inherit this, which also lets cargo-deny treat them as private
 # (skipping their license expressions) and allow intra-workspace path deps.
 publish = false
+
+# The interpreter of the optional Mecari reader (issue #616): one codegen unit
+# loads its model noticeably faster at start.
+[profile.release.package.wasmi]
+codegen-units = 1
