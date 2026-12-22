@@ -616,7 +616,14 @@ mod tests {
                 let peak = pcm.samples.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
                 assert!(peak > 0.05 && peak <= 0.991, "{peak}");
                 assert_eq!(run(&synth, text).unwrap(), pcm);
-                assert!(matches!(run(&synth, "。！？"), Err(SynthError::Engine(_))));
+                assert_eq!(
+                    run(&synth, "。！？"),
+                    Err(SynthError::Engine(SynthesizeError::NoSpeech.to_string()))
+                );
+                if uses_mecari(&pin) {
+                    // Mecari logs a warning about this number; the host must take the log imports.
+                    run(&synth, "999999999999999999999円です").unwrap();
+                }
                 let settings = GenerationSettings::for_text(text, VoiceConfig::default());
                 let soon = Instant::now() + Duration::from_millis(20);
                 assert_eq!(

@@ -5,7 +5,7 @@
 //! The build is Emscripten output with embind bindings and no plain C interface, so this is the small part of
 //! Emscripten's JavaScript it needs: the registrations of its classes are recorded, the few methods upstream calls are
 //! invoked through the function table, and every import that is not implemented here traps. The module gets no file,
-//! socket, clock or environment access, and its memory is capped. Nothing here reads a file.
+//! socket, clock or environment access (its log output is dropped), and its memory is capped. Nothing here reads a file.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -165,6 +165,28 @@ fn import(name: &str, mut caller: Caller<'_, Host>, args: &[Val], results: &mut 
             return Ok(());
         }
         "environ_get" => {
+            set(results, 0);
+            return Ok(());
+        }
+        // The module logs warnings about some inputs (a number too long to read aloud). The log quotes the text, so
+        // it is dropped, and the time the logger asks for is a constant.
+        "emscripten_errn" => return Ok(()),
+        "clock_time_get" => {
+            let memory = memory(&mut caller)?;
+            memory.write(&mut caller, int(2) as u32 as usize, &[0; 8])?;
+            set(results, 0);
+            return Ok(());
+        }
+        "fd_write" => {
+            let memory = memory(&mut caller)?;
+            let mut total = 0_u32;
+            for i in 0..int(2).clamp(0, 64) {
+                let mut length = [0_u8; 4];
+                let at = (int(1) as u32).wrapping_add(8 * i as u32 + 4);
+                memory.read(&caller, at as usize, &mut length)?;
+                total = total.wrapping_add(u32::from_le_bytes(length));
+            }
+            memory.write(&mut caller, int(3) as u32 as usize, &total.to_le_bytes())?;
             set(results, 0);
             return Ok(());
         }
