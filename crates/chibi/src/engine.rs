@@ -1,5 +1,6 @@
 //! The only speaking entry point: text -> reading (chibi-yomi or Mecari) -> layer 1 -> chibi-tts audio.
 
+use crate::ages::spell_twenty;
 use crate::frontend::{Frontend, finished, limit_peak, sentences, shorter};
 use crate::mecari::Mecari;
 use crate::tts::model::{CANCELLED, Model as Tts, Options};
@@ -143,7 +144,7 @@ impl ChibiEngine {
     fn read(&self, text: &str) -> Result<Result<Layer1, String>, SynthesizeError> {
         Ok(match &self.reader {
             Reader::Yomi { model, words } => {
-                let reading = words.substitute(text);
+                let reading = words.substitute(&spell_twenty(text));
                 model
                     .read(&reading)
                     .and_then(|out| layer1(&reading, &out.tokens, &out.long))
