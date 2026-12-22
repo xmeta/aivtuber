@@ -7,6 +7,10 @@
 //! timer event it is dispatched as ranks below every chat and speech reply in
 //! the scheduler and the generation cancellation registry, so the existing
 //! paths preempt it. It never reads viewer text.
+//!
+//! Chat is the one soft preemption (#618): the phrase already playing finishes
+//! and only the rest is dropped. Speech and the operator cut it at once, also
+//! while that last phrase is still playing.
 
 use std::time::{Duration, Instant};
 
@@ -26,7 +30,7 @@ use crate::topics::{TopicsEditor, TopicsOutcome, TopicsStatus};
 /// the provider deadline plus a generous playback allowance. A bound, not a
 /// timer anyone should hit.
 const PENDING_BOUND_MS: u64 = 120_000;
-/// Fade when an initiative's audio is stopped for chat or speech.
+/// Fade when an initiative's audio is stopped for speech or the operator.
 const PREEMPT_FADE_MS: u32 = 80;
 
 /// The operator-visible initiative state: text-free.
@@ -284,6 +288,14 @@ where
             return;
         }
         self.settle_initiative(now_ms);
+        // A tail that ran out is forgotten, so later speech stops nothing.
+        if self
+            .initiative_tail
+            .as_deref()
+            .is_some_and(|tail| !self.initiative_in_flight(tail))
+        {
+            self.initiative_tail = None;
+        }
         let inputs = self.initiative_inputs(now_ms);
         // Something took the floor while an initiative was still being made:
         // it yields. (Playing audio is already stopped by barge-in in full
@@ -295,6 +307,8 @@ where
             } else if inputs.floor_held {
                 self.preempt_initiative(now_ms, Preemption::Speech);
             }
+        } else if self.initiative_tail.is_some() && inputs.floor_held {
+            self.preempt_initiative(now_ms, Preemption::Speech);
         }
         let decision = match self.initiative.as_mut() {
             Some(director) => director.evaluate(&inputs),
@@ -340,6 +354,30 @@ where
                 .as_ref()
                 .is_some_and(|lane| lane.pending_deferred() > 0),
         }
+    }
+
+    /// Whether the only speech left is the last phrase of an initiative that
+    /// chat already took over (#618). A reply need not wait for it to be
+    /// generated: the scheduler starts it when the phrase ends.
+    pub(crate) fn only_initiative_tail_speaking(&self) -> bool {
+        let Some(tail) = self.initiative_tail.as_deref() else {
+            return false;
+        };
+        let mut audio = self
+            .performer
+            .scheduler()
+            .items()
+            .iter()
+            .filter(|item| {
+                matches!(item.status, Status::Queued | Status::Playing)
+                    && item
+                        .plan
+                        .channels
+                        .contains(&aivtuber_scheduler::BlendChannel::Audio)
+            })
+            .peekable();
+        audio.peek().is_some()
+            && audio.all(|item| PhraseLink::root_event_id(&item.plan.event_id) == tail)
     }
 
     /// Whether the generation or any of its speech is still in flight.
@@ -567,30 +605,34 @@ where
 
     /// Chat, speech or the operator took over: drop the pending initiative
     /// through the existing paths. Its generation is cancelled and released
-    /// (so a chat reply is not held behind it), and any of its speech that was
-    /// queued or playing is stopped like a barge-in would. A no-op unless an
-    /// initiative is pending, so it never touches anything else.
+    /// (so a chat reply is not held behind it) and its queued speech never
+    /// starts. For chat the phrase already playing finishes (#618); for speech
+    /// and the operator it is stopped like a barge-in would, including one
+    /// that an earlier chat let finish. A no-op otherwise, so it never touches
+    /// anything else.
     pub(crate) fn preempt_initiative(&mut self, at_ms: u64, cause: Preemption) {
         let Some(id) = self
             .initiative
             .as_ref()
             .and_then(|director| director.pending_event_id().map(str::to_owned))
         else {
+            if cause != Preemption::Chat && self.initiative_tail.take().is_some() {
+                self.stop_initiative_speech(at_ms);
+            }
             return;
         };
         if let Some(generative) = self.generative.as_mut() {
             generative.abandon_active(&id);
         }
-        let stop = self
-            .performer
-            .scheduler_mut()
-            .stop_speaking_for(Priority::Background, at_ms);
-        if !stop.is_empty() {
+        if cause == Preemption::Chat {
+            self.performer
+                .scheduler_mut()
+                .cancel_queued_speaking_for(Priority::Background, at_ms);
             self.purge_cancelled_pending();
-            let _ = self.stop_started_audio(PREEMPT_FADE_MS);
-            if let Some(generation) = stop.playing.first().map(|plan| plan.generation) {
-                let _ = self.reset_avatar_neutral(generation, at_ms);
-            }
+            self.initiative_tail = Some(id.clone());
+        } else {
+            self.initiative_tail = None;
+            self.stop_initiative_speech(at_ms);
         }
         self.initiative_fell = false;
         self.initiative_refused_text = None;
@@ -605,6 +647,21 @@ where
             format!("cause={}", cause.name()),
         );
         self.security.push_external_audit(record);
+    }
+
+    /// Cut initiative speech, queued and playing, with its audio and face.
+    fn stop_initiative_speech(&mut self, at_ms: u64) {
+        let stop = self
+            .performer
+            .scheduler_mut()
+            .stop_speaking_for(Priority::Background, at_ms);
+        if !stop.is_empty() {
+            self.purge_cancelled_pending();
+            let _ = self.stop_started_audio(PREEMPT_FADE_MS);
+            if let Some(generation) = stop.playing.first().map(|plan| plan.generation) {
+                let _ = self.reset_avatar_neutral(generation, at_ms);
+            }
+        }
     }
 
     /// Chat or speech was admitted: restart the idle clock and yield.

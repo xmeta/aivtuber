@@ -363,6 +363,8 @@ impl HttpTransport for OneShotTransport {
 #[derive(Clone, Default)]
 struct RecordingAudio {
     commands: Arc<Mutex<Vec<AudioPlaybackCommand>>>,
+    /// Fades of every `stop` call.
+    stops: Arc<Mutex<Vec<u32>>>,
 }
 
 impl AudioOutput for RecordingAudio {
@@ -372,6 +374,11 @@ impl AudioOutput for RecordingAudio {
             .expect("audio log")
             .push(command.clone());
         Ok(())
+    }
+
+    fn stop(&mut self, fade_ms: u32) -> Result<AudioStopOutcome, EngineError> {
+        self.stops.lock().expect("audio stops").push(fade_ms);
+        Ok(AudioStopOutcome::Unsupported)
     }
 }
 
