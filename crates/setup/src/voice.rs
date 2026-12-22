@@ -121,7 +121,7 @@ pub fn find_programs(
     }
     if let Some(dir) = install_dir {
         let candidate = dir.join(crate::local::exe("speech"));
-        if is_file(&candidate) && !found.contains(&candidate) {
+        if is_file(&candidate) {
             // The installer directory can also be relative (e.g. in tests).
             if let Ok(absolute) = std::path::absolute(candidate) {
                 if !found.contains(&absolute) {
@@ -354,8 +354,10 @@ mod tests {
 
     #[test]
     fn a_relative_path_entry_resolves_to_an_absolute_program() {
-        let dir = crate::test_dir::TestDir::named("aivtuber-voice-relative-path");
         let cwd = std::env::current_dir().unwrap();
+        let dir = crate::test_dir::TestDir::create(
+            cwd.join(format!("aivtuber-voice-relative-path-{}", std::process::id())),
+        );
         let name = crate::local::exe("speech");
         std::fs::write(dir.join(&name), b"x").unwrap();
         let relative = dir.strip_prefix(&cwd).expect("test dir under current dir");
