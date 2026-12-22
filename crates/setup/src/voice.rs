@@ -121,13 +121,12 @@ pub fn find_programs(
     }
     if let Some(dir) = install_dir {
         let candidate = dir.join(crate::local::exe("speech"));
-        if is_file(&candidate) {
-            // The installer directory can also be relative (e.g. in tests).
-            if let Ok(absolute) = std::path::absolute(candidate) {
-                if !found.contains(&absolute) {
-                    found.push(absolute);
-                }
-            }
+        // The installer directory can also be relative (e.g. in tests).
+        if is_file(&candidate)
+            && let Ok(absolute) = std::path::absolute(candidate)
+            && !found.contains(&absolute)
+        {
+            found.push(absolute);
         }
     }
     found
