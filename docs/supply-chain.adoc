@@ -345,7 +345,7 @@ Why not the other routes:
 
 Supply chain: `wasmi` 2.0.6 (MIT OR Apache-2.0) with `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `foldhash`, `hashbrown`, `spin` and `string-interner` enter `Cargo.lock`; `cargo deny --locked check` passes. *Owner:* #616. *Revisit:* a newer Mecari build (its JavaScript interface is its demo page's and not stable, so a new pin needs the host re-checked), a published C API, or a wasmi advisory.
 
-Files, operator-downloaded, not redistributed; both from `simulacra-inc/mecari-web` at revision `41b8a8faf84375525da1f8103066c6da9a260897` (an unofficial copy by Simulacra of Google's files):
+Files, downloaded by the operator or by `aivtuber-setup --voice chibi --chibi-reader mecari` (#615), not redistributed; both from `simulacra-inc/mecari-web` at revision `41b8a8faf84375525da1f8103066c6da9a260897` (an unofficial copy by Simulacra of Google's files):
 
 * `mecari_wasm_wrapper.wasm`: the demo page's build of google/mecari commit `00416d6d72baf77b68d848cb88bb68dd93cab6fe`. Google publishes no checksum for it, so the pin records the bytes of that copy; it is not verified against Google beyond that.
 * `models/mecari_prons_pitch.bin.xz`: the model of google/mecari release `models-20261217`; the digest equals the one in that release's `SHA256SUMS.txt`.
