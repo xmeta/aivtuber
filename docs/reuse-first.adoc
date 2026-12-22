@@ -158,6 +158,12 @@ Record the result as one of:
 |Reuse maintained local VAD/ASR/TTS/diarization primitives and platform bindings. Keep provider-neutral speech observations, bounded pre-roll, deadlines, privacy, turn policy, replay identity, and model/license compatibility decisions in aivtuber. Framework license does not imply that every voice/model has the same license.
 |#92, #220
 
+|Speech output on low-end CPUs
+|chibi-runtime with chibi-tts and chibi-yomi (simulacra-inc, Apache-2.0)
+|Partial reuse: vendored pinned kernel subset in +crates/chibi+, in-process
+|A git dependency is not accepted by the +deny.toml+ sources policy, the upstream crate sets a global allocator, and a sidecar would add a process and a protocol around the same source. Opt-in (+AIVTUBER_TTS_BACKEND=chibi+); weights and dictionary are operator-provided and SHA-256 pinned. See link:supply-chain.adoc[supply-chain] section 12.
+|#611
+
 |Agent long-term memory service
 |Hindsight; Graphiti
 |Optional sidecar / MCP; benchmark first

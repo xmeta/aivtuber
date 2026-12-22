@@ -624,7 +624,7 @@ AIVTUBER_CHIBI_AMPLITUDE_VISEMES=true   # mouth movement from the audio envelope
 ----
 . Start as usual. The start-up line `chibi: model=chibi-tts-int8-yamato ...` names the choice. The app never downloads these files. If one of the three is missing, has another size or another SHA-256, the app stops at start and names which one.
 
-Audio is 24 kHz mono, and the same text and voice give the same audio. One synthesis takes at most 240 characters. A reply past its deadline or one chibi cannot read (for example punctuation only) becomes the non-verbal reaction. Keep an "AI-generated voice" line where viewers see it; training-data notes are in `docs/supply-chain.adoc` section 12.
+Audio is 24 kHz mono, and the same text and voice give the same audio. One synthesis takes at most 500 characters. A reply past its deadline or one chibi cannot read (for example punctuation only) becomes the non-verbal reaction. Keep an "AI-generated voice" line where viewers see it; training-data notes are in `docs/supply-chain.adoc` section 12.
 
 === Optional: let her see the game (screen perception, issue #90)
 

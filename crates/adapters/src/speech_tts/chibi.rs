@@ -30,8 +30,9 @@ use std::time::Instant;
 pub const BACKEND_NAME: &str = "chibi-tts";
 /// The bundled voices. Adding one is a training run upstream and out of scope.
 pub const VOICES: [&str; 2] = ["yamato", "mio"];
-/// Longest text one synthesis accepts (about 5 s of work on a desktop CPU).
-pub const MAX_TEXT_CHARS: usize = 240;
+/// Longest text one synthesis accepts: the loopback server's own default, so
+/// a buffered (unphrased) reply the server admits is not refused here.
+pub const MAX_TEXT_CHARS: usize = 500;
 
 /// Hugging Face `simulacra-inc/chibi-tts` revision the voice pins come from.
 pub const CHIBI_TTS_REVISION: &str = "dbf18c4be44f3f77beb3187d861aacb60336462f";

@@ -331,4 +331,65 @@ mod tests {
         assert_eq!(error, "chibi: the chibi-tts model is missing or unreadable");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Real weights through the bridge's own HTTP server, as the app uses it:
+    /// `AIVTUBER_CHIBI_MODEL_DIR=... cargo test --release -p aivtuber-app chibi_live -- --ignored`
+    #[test]
+    #[ignore = "needs the chibi model files named by AIVTUBER_CHIBI_MODEL_DIR"]
+    fn chibi_live_bridge_answers_with_a_24khz_mono_wav() {
+        use std::io::{Read, Write};
+        let dir = std::env::var(CHIBI_MODEL_DIR_VAR).expect("AIVTUBER_CHIBI_MODEL_DIR");
+        let root = std::env::temp_dir().join(format!("aivtuber-chibi-live-{}", std::process::id()));
+        let get = |name: &str| match name {
+            TTS_BACKEND_VAR => Some("chibi".to_owned()),
+            CHIBI_MODEL_DIR_VAR => Some(dir.clone()),
+            _ => None,
+        };
+        let settings = ChibiSettings::resolve(&get, CompositionProfile::Local, true)
+            .unwrap()
+            .unwrap();
+        let audio = root.join("audio");
+        let bridge = ChibiBridge::start(settings, &audio, &root).unwrap();
+
+        let (authority, path) = bridge
+            .tts_endpoint()
+            .strip_prefix("http://")
+            .and_then(|rest| rest.split_once('/'))
+            .unwrap();
+        let body = r#"{"text":"こんにちは、今日もよろしくお願いします。","style":null,"voice_model":"v","viseme_mapping":"m"}"#;
+        let mut stream = std::net::TcpStream::connect(authority).unwrap();
+        write!(
+            stream,
+            "POST /{path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.contains("\"duration_ms\""), "{reply}");
+
+        let mut pending = vec![audio];
+        let mut wavs = Vec::new();
+        while let Some(next) = pending.pop() {
+            for entry in std::fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|e| e == "wav") {
+                    wavs.push(path);
+                }
+            }
+        }
+        assert_eq!(wavs.len(), 1);
+        let wav = std::fs::read(&wavs[0]).unwrap();
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "mono");
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            24_000
+        );
+        assert!(wav.len() > 24_000, "at least half a second of audio");
+        drop(bridge);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

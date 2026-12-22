@@ -11,7 +11,7 @@ use std::time::Instant;
 /// Utterances one request may synthesize. Text is bounded by the caller; this bounds the split of a long sentence.
 pub const MAX_UTTERANCES: usize = 32;
 /// Samples one request may produce (60 s at 24 kHz): a corrupt model cannot grow the buffer without bound.
-const MAX_SAMPLES: usize = 24_000 * 60;
+const MAX_SAMPLES: usize = 24_000 * 120;
 
 /// Why the engine could not be built. Fixed texts: no file name, path or byte count is carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

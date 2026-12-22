@@ -63,7 +63,7 @@ impl std::fmt::Display for VoicevoxSettingsError {
         match self {
             Self::UnknownBackend(value) => write!(
                 f,
-                "{TTS_BACKEND_VAR} must be voicevox, aivis-cloud, irodori, speech-cpp or http (got {value:?})"
+                "{TTS_BACKEND_VAR} must be voicevox, aivis-cloud, irodori, speech-cpp, chibi or http (got {value:?})"
             ),
             Self::NotLocalProfile => write!(
                 f,
