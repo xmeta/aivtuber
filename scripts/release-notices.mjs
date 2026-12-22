@@ -27,6 +27,8 @@ export const VENDORED_NOTICES = [
   "eigen-COPYING.BSD.txt",
   "eigen-COPYING.APACHE.txt",
   "eigen-COPYING.MINPACK.txt",
+  // Not an engine library: the vendored runtime of the chibi TTS backend (#611).
+  "chibi-runtime-LICENSE.txt",
 ];
 
 /// The text the packager used to write into the renderer notices when a

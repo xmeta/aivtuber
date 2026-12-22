@@ -2,8 +2,9 @@ use super::env::*;
 use aivtuber_adapters::speech_tts::pins::VOICE_LICENCE_NOTICE;
 use aivtuber_adapters::speech_tts::supervisor::TtsSidecar;
 use aivtuber_app::{
-    AivisBridge, AivisSettings, CompositionProfile, IrodoriBridge, IrodoriSettings,
-    SpeechCppBridge, SpeechCppSettings, TtsSidecarSettings, VoicevoxBridge, VoicevoxSettings,
+    AivisBridge, AivisSettings, ChibiBridge, ChibiSettings, CompositionProfile, IrodoriBridge,
+    IrodoriSettings, SpeechCppBridge, SpeechCppSettings, TtsSidecarSettings, VoicevoxBridge,
+    VoicevoxSettings,
 };
 use std::error::Error;
 use std::path::PathBuf;
@@ -202,6 +203,26 @@ pub(crate) fn start_speechcpp_bridge(
         return Ok(None);
     };
     let bridge = SpeechCppBridge::start(settings, audio_root, pack_root)?;
+    for line in bridge.startup_lines() {
+        eprintln!("{line}");
+    }
+    Ok(Some(bridge))
+}
+
+/// `AIVTUBER_TTS_BACKEND=chibi` (off by default): validate the settings,
+/// verify and load the model files and start the in-process bridge. Any of
+/// these failing is a startup error.
+pub(crate) fn start_chibi_bridge(
+    profile: CompositionProfile,
+    audio_root: &std::path::Path,
+    pack_root: &std::path::Path,
+) -> Result<Option<ChibiBridge>, Box<dyn Error>> {
+    let generative = env_bool("AIVTUBER_GENERATIVE_ENABLED", false)?;
+    let Some(settings) = ChibiSettings::resolve(&|name| env_optional(name), profile, generative)?
+    else {
+        return Ok(None);
+    };
+    let bridge = ChibiBridge::start(settings, audio_root, pack_root)?;
     for line in bridge.startup_lines() {
         eprintln!("{line}");
     }

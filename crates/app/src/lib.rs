@@ -7,6 +7,7 @@ mod avatar_control;
 mod budget;
 mod chat_burst;
 mod chat_ingress;
+mod chibi_bridge;
 mod deadline;
 mod deferred_ack;
 mod face_settle;
@@ -91,6 +92,7 @@ pub use chat_ingress::{
     YOUTUBE_KEY_FILE_VAR, gate_line, is_acceptable_api_base, parse_connect_argument,
     parse_disconnect_argument, read_chat_settings,
 };
+pub use chibi_bridge::*;
 pub use deadline::*;
 pub use initiative_host::InitiativeStatus;
 pub use irodori_bridge::*;

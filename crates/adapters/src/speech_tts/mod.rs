@@ -37,12 +37,16 @@
 //! * `speech_cpp` is an optional fifth [`Synthesizer`]: Irodori-TTS through a
 //!   supervised, operator-installed speech.cpp `speech worker` child (CPU or
 //!   Vulkan/Metal, Windows included), with the same anchor-voice rule.
+//! * `chibi` is an optional sixth [`Synthesizer`] (issue #611): chibi-yomi and
+//!   chibi-tts run on the CPU inside this process (vendored runtime in
+//!   `aivtuber-chibi`), for low-end machines.
 //! * Nothing is downloaded at build or run time; the model files and the engine
 //!   libraries must match SHA-256 pins ([`pins`], `speech_stt::pins`).
 
 pub mod aivis_cloud;
 pub mod aivis_cloud_fake;
 pub mod aivis_models;
+pub mod chibi;
 pub mod envelope;
 pub mod irodori;
 pub mod irodori_fake;

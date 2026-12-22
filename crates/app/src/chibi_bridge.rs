@@ -1,0 +1,334 @@
+//! Optional chibi-tts backend for the `local` and `hybrid` profiles, for
+//! low-end CPUs (issue #611).
+//!
+//! `AIVTUBER_TTS_BACKEND=chibi` starts the TTS bridge *inside this process* on
+//! an ephemeral loopback port, like the other in-process backends, with a
+//! [`ChibiSynthesizer`] behind it: chibi-yomi reads each line and chibi-tts
+//! speaks it, on the CPU, with no child process and no engine to install.
+//!
+//! The model files are placed by the operator. They are verified and loaded at
+//! start; a missing or changed file is a startup error, unlike the backends
+//! whose engine runs elsewhere.
+//!
+//! | variable | meaning |
+//! | --- | --- |
+//! | `AIVTUBER_TTS_BACKEND` | `chibi` selects this backend |
+//! | `AIVTUBER_CHIBI_MODEL_DIR` | required: the directory with the chibi-tts and chibi-yomi GGUF files and `words.tsv` |
+//! | `AIVTUBER_CHIBI_WEIGHTS` | `int8` (default) or `int4` |
+//! | `AIVTUBER_CHIBI_VOICE` | `yamato` (default) or `mio` |
+//! | `AIVTUBER_CHIBI_TIMEOUT_MS` | total budget for one synthesis, default 12000 |
+//! | `AIVTUBER_CHIBI_AMPLITUDE_VISEMES` | derive a mouth track from the audio, default on |
+
+use crate::CompositionProfile;
+use crate::voicevox_bridge::{TTS_BACKEND_VAR, start_loopback_bridge};
+use aivtuber_adapters::speech_tts::chibi::{
+    CHIBI_INT4, CHIBI_INT8, ChibiConfig, ChibiSynthesizer, VOICE_LICENCE_NOTICE, VOICES,
+};
+use aivtuber_adapters::speech_tts::server::ServerHandle;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const CHIBI_MODEL_DIR_VAR: &str = "AIVTUBER_CHIBI_MODEL_DIR";
+pub const CHIBI_WEIGHTS_VAR: &str = "AIVTUBER_CHIBI_WEIGHTS";
+pub const CHIBI_VOICE_VAR: &str = "AIVTUBER_CHIBI_VOICE";
+pub const CHIBI_TIMEOUT_VAR: &str = "AIVTUBER_CHIBI_TIMEOUT_MS";
+pub const CHIBI_VISEMES_VAR: &str = "AIVTUBER_CHIBI_AMPLITUDE_VISEMES";
+
+const DEFAULT_TIMEOUT_MS: u64 = 12_000;
+
+/// Whether `AIVTUBER_TTS_BACKEND` (already trimmed and lower-cased) names this
+/// backend.
+pub(crate) fn is_chibi_backend_name(name: &str) -> bool {
+    name == "chibi"
+}
+
+/// A typed startup error: every misconfiguration names the variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChibiSettingsError {
+    NotLocalProfile,
+    GenerativeDisabled,
+    /// Another TTS selection is also set.
+    Conflict(&'static str),
+    MissingModelDir,
+    InvalidWeights,
+    InvalidVoice,
+    InvalidTimeout,
+    InvalidFlag,
+}
+
+impl std::fmt::Display for ChibiSettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotLocalProfile => write!(
+                f,
+                "{TTS_BACKEND_VAR}=chibi is supported with AIVTUBER_MODE=local or hybrid only"
+            ),
+            Self::GenerativeDisabled => write!(
+                f,
+                "{TTS_BACKEND_VAR}=chibi requires AIVTUBER_GENERATIVE_ENABLED=true"
+            ),
+            Self::Conflict(name) => write!(
+                f,
+                "{name} must not be set with {TTS_BACKEND_VAR}=chibi: the bridge supplies the TTS endpoint"
+            ),
+            Self::MissingModelDir => write!(
+                f,
+                "{CHIBI_MODEL_DIR_VAR} is required with {TTS_BACKEND_VAR}=chibi (the directory holding the chibi-tts and chibi-yomi model files and words.tsv)"
+            ),
+            Self::InvalidWeights => write!(f, "{CHIBI_WEIGHTS_VAR} must be int8 or int4"),
+            Self::InvalidVoice => write!(f, "{CHIBI_VOICE_VAR} must be yamato or mio"),
+            Self::InvalidTimeout => {
+                write!(f, "{CHIBI_TIMEOUT_VAR} must be 1 to 120000 milliseconds")
+            }
+            Self::InvalidFlag => write!(
+                f,
+                "{CHIBI_VISEMES_VAR} must be true/false, 1/0, yes/no, or on/off"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChibiSettingsError {}
+
+/// The operator's chibi settings, already validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChibiSettings {
+    pub config: ChibiConfig,
+    /// Total budget for one synthesis.
+    pub synth_timeout: Duration,
+    pub amplitude_visemes: bool,
+}
+
+impl ChibiSettings {
+    /// `Ok(None)` unless `AIVTUBER_TTS_BACKEND=chibi`. `get` returns a
+    /// variable's non-blank value.
+    pub fn resolve(
+        get: &dyn Fn(&str) -> Option<String>,
+        profile: CompositionProfile,
+        generative_enabled: bool,
+    ) -> Result<Option<Self>, ChibiSettingsError> {
+        let lower = |name: &str| get(name).map(|value| value.trim().to_ascii_lowercase());
+        if !lower(TTS_BACKEND_VAR).is_some_and(|name| is_chibi_backend_name(&name)) {
+            return Ok(None);
+        }
+        if !profile.local_stack() {
+            return Err(ChibiSettingsError::NotLocalProfile);
+        }
+        if !generative_enabled {
+            return Err(ChibiSettingsError::GenerativeDisabled);
+        }
+        for name in ["AIVTUBER_TTS_SIDECAR", "AIVTUBER_TTS_ENDPOINT"] {
+            if get(name).is_some() {
+                return Err(ChibiSettingsError::Conflict(name));
+            }
+        }
+        let model_dir = get(CHIBI_MODEL_DIR_VAR).ok_or(ChibiSettingsError::MissingModelDir)?;
+        let pin = match lower(CHIBI_WEIGHTS_VAR).as_deref() {
+            None | Some("int8") => CHIBI_INT8,
+            Some("int4") => CHIBI_INT4,
+            Some(_) => return Err(ChibiSettingsError::InvalidWeights),
+        };
+        let voice = match lower(CHIBI_VOICE_VAR) {
+            None => VOICES[0],
+            Some(name) => VOICES
+                .into_iter()
+                .find(|voice| *voice == name)
+                .ok_or(ChibiSettingsError::InvalidVoice)?,
+        };
+        let synth_timeout_ms = match get(CHIBI_TIMEOUT_VAR) {
+            None => DEFAULT_TIMEOUT_MS,
+            Some(value) => value
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| (1..=120_000).contains(ms))
+                .ok_or(ChibiSettingsError::InvalidTimeout)?,
+        };
+        let amplitude_visemes = match lower(CHIBI_VISEMES_VAR).as_deref() {
+            None | Some("1" | "true" | "yes" | "on") => true,
+            Some("0" | "false" | "no" | "off") => false,
+            Some(_) => return Err(ChibiSettingsError::InvalidFlag),
+        };
+        Ok(Some(Self {
+            config: ChibiConfig {
+                model_dir: PathBuf::from(model_dir.trim()),
+                pin,
+                voice,
+            },
+            synth_timeout: Duration::from_millis(synth_timeout_ms),
+            amplitude_visemes,
+        }))
+    }
+
+    /// `model_alias` recorded in TTS provenance.
+    pub fn model_alias(&self) -> String {
+        format!("{}-{}", self.config.pin.model_id, self.config.voice)
+    }
+}
+
+/// The running in-process bridge. Dropping it stops the listener.
+pub struct ChibiBridge {
+    handle: ServerHandle,
+    tts_endpoint: String,
+    settings: ChibiSettings,
+}
+
+impl ChibiBridge {
+    /// Verify and load the models, then bind the bridge on an ephemeral
+    /// loopback port. Either failure is a startup error.
+    pub fn start(
+        settings: ChibiSettings,
+        audio_root: &Path,
+        pack_root: &Path,
+    ) -> Result<Self, String> {
+        let synth = ChibiSynthesizer::load(&settings.config).map_err(|e| e.to_string())?;
+        let (handle, tts_endpoint) = start_loopback_bridge(
+            "chibi",
+            synth,
+            settings.synth_timeout,
+            settings.amplitude_visemes,
+            audio_root,
+            pack_root,
+        )?;
+        Ok(Self {
+            handle,
+            tts_endpoint,
+            settings,
+        })
+    }
+
+    /// Where the normalized TTS adapter posts. Loopback.
+    pub fn tts_endpoint(&self) -> &str {
+        &self.tts_endpoint
+    }
+
+    pub fn settings(&self) -> &ChibiSettings {
+        &self.settings
+    }
+
+    pub fn stats(&self) -> aivtuber_adapters::speech_tts::server::ServerStats {
+        self.handle.stats()
+    }
+
+    /// Non-secret startup lines. The spoken text never appears.
+    pub fn startup_lines(&self) -> Vec<String> {
+        vec![
+            format!(
+                "chibi: model={} bridge={} visemes={} (CPU, in this process)",
+                self.settings.model_alias(),
+                aivtuber_adapters::endpoint_origin(&self.tts_endpoint),
+                if self.settings.amplitude_visemes {
+                    "amplitude"
+                } else {
+                    "off"
+                },
+            ),
+            format!("chibi: {VOICE_LICENCE_NOTICE}"),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    fn resolve(pairs: &[(&str, &str)]) -> Result<Option<ChibiSettings>, ChibiSettingsError> {
+        ChibiSettings::resolve(&lookup(pairs), CompositionProfile::Local, true)
+    }
+
+    const BASE: [(&str, &str); 2] = [
+        (TTS_BACKEND_VAR, "chibi"),
+        (CHIBI_MODEL_DIR_VAR, "models/chibi"),
+    ];
+
+    fn with(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+        BASE.iter().chain(extra).copied().collect()
+    }
+
+    #[test]
+    fn only_chibi_selects_this_backend_and_voicevox_stays_out_of_the_way() {
+        assert_eq!(resolve(&[]), Ok(None));
+        assert_eq!(resolve(&[(TTS_BACKEND_VAR, "voicevox")]), Ok(None));
+        assert_eq!(resolve(&[(CHIBI_MODEL_DIR_VAR, "x")]), Ok(None));
+        let pairs = [(TTS_BACKEND_VAR, " Chibi ")];
+        assert_eq!(
+            crate::VoicevoxSettings::resolve(&lookup(&pairs), CompositionProfile::Local, true),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn defaults_are_int8_yamato_with_visemes_and_every_variable_applies() {
+        let settings = resolve(&BASE).unwrap().unwrap();
+        assert_eq!(settings.config.model_dir, PathBuf::from("models/chibi"));
+        assert_eq!(settings.synth_timeout, Duration::from_millis(12_000));
+        assert!(settings.amplitude_visemes);
+        assert_eq!(settings.model_alias(), "chibi-tts-int8-yamato");
+        let settings = resolve(&with(&[
+            (CHIBI_WEIGHTS_VAR, "INT4"),
+            (CHIBI_VOICE_VAR, "Mio"),
+            (CHIBI_TIMEOUT_VAR, "9000"),
+            (CHIBI_VISEMES_VAR, "off"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(settings.model_alias(), "chibi-tts-int4-mio");
+        assert_eq!(settings.synth_timeout, Duration::from_millis(9_000));
+        assert!(!settings.amplitude_visemes);
+    }
+
+    #[test]
+    fn misconfiguration_is_a_typed_error_naming_the_variable() {
+        assert_eq!(
+            ChibiSettings::resolve(&lookup(&BASE), CompositionProfile::Cached, true),
+            Err(ChibiSettingsError::NotLocalProfile)
+        );
+        assert_eq!(
+            ChibiSettings::resolve(&lookup(&BASE), CompositionProfile::Local, false),
+            Err(ChibiSettingsError::GenerativeDisabled)
+        );
+        assert_eq!(
+            resolve(&with(&[("AIVTUBER_TTS_ENDPOINT", "x")])),
+            Err(ChibiSettingsError::Conflict("AIVTUBER_TTS_ENDPOINT"))
+        );
+        assert_eq!(
+            resolve(&[(TTS_BACKEND_VAR, "chibi")]),
+            Err(ChibiSettingsError::MissingModelDir)
+        );
+        for (name, bad) in [
+            (CHIBI_WEIGHTS_VAR, "f32"),
+            (CHIBI_VOICE_VAR, "someone.wav"),
+            (CHIBI_TIMEOUT_VAR, "0"),
+            (CHIBI_VISEMES_VAR, "maybe"),
+        ] {
+            let error = resolve(&with(&[(name, bad)])).unwrap_err().to_string();
+            assert!(error.contains(name), "{name}={bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn missing_model_files_refuse_the_start() {
+        let root =
+            std::env::temp_dir().join(format!("aivtuber-chibi-bridge-{}", std::process::id()));
+        let settings = resolve(&[
+            (TTS_BACKEND_VAR, "chibi"),
+            (CHIBI_MODEL_DIR_VAR, "aivtuber-no-such-directory"),
+        ])
+        .unwrap()
+        .unwrap();
+        let error = ChibiBridge::start(settings, &root.join("audio"), &root)
+            .err()
+            .unwrap();
+        assert_eq!(error, "chibi: the chibi-tts model is missing or unreadable");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

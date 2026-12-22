@@ -39,6 +39,7 @@ dependencies = [
 name = "aivtuber-adapters"
 version = "0.1.11"
 dependencies = [
+ "aivtuber-chibi",
  "aivtuber-domain",
  "aivtuber-proctree",
  "aivtuber-scheduler",
@@ -94,6 +95,14 @@ name = "aivtuber-asset-store"
 version = "0.1.11"
 dependencies = [
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aivtuber-chibi"
+version = "0.1.11"
+dependencies = [
+ "icu_normalizer",
  "serde_json",
 ]
 

@@ -1,0 +1,477 @@
+//! chibi-tts for low-end CPUs (issue #611): a [`Synthesizer`] over the native
+//! [`aivtuber_chibi`] runtime (vendored chibi-runtime v0.1.0), behind the same
+//! server and wire contract as every other backend.
+//!
+//! * Every line goes text -> chibi-yomi reading (with `words.tsv`) ->
+//!   chibi-tts. The engine cannot be built without chibi-yomi.
+//! * The operator places three files in one directory. All three are checked at
+//!   start (size before anything is read, then SHA-256 of the very bytes that
+//!   are loaded) and any failure refuses the start. Nothing is downloaded.
+//! * The voice is one of the two bundled ones (`yamato`, `mio`), chosen by
+//!   configuration; there is no reference audio of any kind.
+//! * CPU only, one synthesis at a time on the server's thread, no child
+//!   process. Text length, utterances and samples are bounded, the deadline
+//!   stops the synthesis between sentences and model stages, and errors are
+//!   fixed strings without the text.
+//! * Deterministic: seed and speed are fixed, so the same text, voice and
+//!   model files give the same audio.
+
+use super::{GenerationSettings, Pcm, SynthError, Synthesizer};
+use crate::speech_stt::pins::{ModelPin, PinnedFile, bundle_sha256};
+use aivtuber_chibi::{ChibiEngine, LoadError, SynthesizeError};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// `backend_name` recorded in TTS provenance.
+pub const BACKEND_NAME: &str = "chibi-tts";
+/// The bundled voices. Adding one is a training run upstream and out of scope.
+pub const VOICES: [&str; 2] = ["yamato", "mio"];
+/// Longest text one synthesis accepts (about 5 s of work on a desktop CPU).
+pub const MAX_TEXT_CHARS: usize = 240;
+
+/// Hugging Face `simulacra-inc/chibi-tts` revision the voice pins come from.
+pub const CHIBI_TTS_REVISION: &str = "dbf18c4be44f3f77beb3187d861aacb60336462f";
+/// Hugging Face `simulacra-inc/chibi-yomi` revision the reading pins come from.
+pub const CHIBI_YOMI_REVISION: &str = "d76d99c3c193db5bdd3086cb1723e80fb70749fd";
+
+const ROLE_TTS: &str = "tts";
+const ROLE_YOMI: &str = "yomi";
+const ROLE_WORDS: &str = "words";
+
+/// chibi-yomi's dictionary, the same file for both weight types.
+const WORDS: PinnedFile = PinnedFile {
+    role: ROLE_WORDS,
+    file_name: "words.tsv",
+    size: 193_974,
+    sha256: "81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e",
+};
+
+/// int8 weights (default). Sizes and digests are those of upstream's
+/// `js/catalog.mjs` at tag v0.1.0, checked against the downloaded files.
+pub const CHIBI_INT8: ModelPin = ModelPin {
+    model_id: "chibi-tts-int8",
+    files: &[
+        PinnedFile {
+            role: ROLE_TTS,
+            file_name: "chibi-tts-int8.gguf",
+            size: 5_050_656,
+            sha256: "38b778d93e4defa6567f4ecf976be129b7e39ae456b16996d4a2fe670a248b66",
+        },
+        PinnedFile {
+            role: ROLE_YOMI,
+            file_name: "chibi-yomi-int8.gguf",
+            size: 11_232_544,
+            sha256: "340682bf27f951d72f36e963c93589c1267a05eaee698f82f9c539dc345feebc",
+        },
+        WORDS,
+    ],
+};
+
+/// int4 weights: smaller files and less memory, about the same speed natively.
+pub const CHIBI_INT4: ModelPin = ModelPin {
+    model_id: "chibi-tts-int4",
+    files: &[
+        PinnedFile {
+            role: ROLE_TTS,
+            file_name: "chibi-tts-int4.gguf",
+            size: 3_100_096,
+            sha256: "1679d028b8a70e3fe5838b1b96be94ec3f97dd375dfd7122b038b9cdd1004fe2",
+        },
+        PinnedFile {
+            role: ROLE_YOMI,
+            file_name: "chibi-yomi-int4.gguf",
+            size: 6_764_960,
+            sha256: "a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873",
+        },
+        WORDS,
+    ],
+};
+
+/// One-line notice printed at start.
+pub const VOICE_LICENCE_NOTICE: &str = "voice chibi-tts with readings by chibi-yomi (simulacra-inc, Apache-2.0); chibi-tts is distilled from Irodori-TTS v4.1-Small and chibi-yomi was pretrained on Wikipedia text; keep an \"AI-generated voice\" disclosure on stream (docs/supply-chain.adoc)";
+
+/// Operator configuration. Never taken from a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChibiConfig {
+    /// The directory holding the three files of `pin`.
+    pub model_dir: PathBuf,
+    pub pin: ModelPin,
+    /// One of [`VOICES`].
+    pub voice: &'static str,
+}
+
+/// Why the backend refused to start. Fixed texts: no path, byte or spoken text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChibiStartError {
+    Voice,
+    /// A pinned file is missing or unreadable.
+    Missing(&'static str),
+    Size(&'static str),
+    Digest(&'static str),
+    Load(LoadError),
+}
+
+fn file_label(role: &str) -> &'static str {
+    match role {
+        ROLE_TTS => "the chibi-tts model",
+        ROLE_YOMI => "the chibi-yomi model",
+        _ => "the chibi-yomi dictionary (words.tsv)",
+    }
+}
+
+impl std::fmt::Display for ChibiStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Voice => write!(f, "chibi: the voice must be yamato or mio"),
+            Self::Missing(role) => {
+                write!(f, "chibi: {} is missing or unreadable", file_label(role))
+            }
+            Self::Size(role) => write!(f, "chibi: {} has the wrong size", file_label(role)),
+            Self::Digest(role) => {
+                write!(
+                    f,
+                    "chibi: {} does not match its SHA-256 pin",
+                    file_label(role)
+                )
+            }
+            Self::Load(error) => write!(f, "chibi: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ChibiStartError {}
+
+/// Read one pinned file: the length is checked before anything is read, the
+/// digest over the returned bytes, so what is checked is what is loaded.
+fn read_pinned(dir: &Path, pinned: &PinnedFile) -> Result<Vec<u8>, ChibiStartError> {
+    let missing = |_| ChibiStartError::Missing(pinned.role);
+    let path = dir.join(pinned.file_name);
+    // Not a FIFO or device, which could block the open.
+    if !std::fs::metadata(&path).map_err(missing)?.is_file() {
+        return Err(ChibiStartError::Missing(pinned.role));
+    }
+    let file = File::open(&path).map_err(missing)?;
+    if file.metadata().map_err(missing)?.len() != pinned.size {
+        return Err(ChibiStartError::Size(pinned.role));
+    }
+    let mut bytes = Vec::with_capacity(pinned.size as usize);
+    file.take(pinned.size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(missing)?;
+    if bytes.len() as u64 != pinned.size {
+        return Err(ChibiStartError::Size(pinned.role));
+    }
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if digest != pinned.sha256 {
+        return Err(ChibiStartError::Digest(pinned.role));
+    }
+    Ok(bytes)
+}
+
+/// What the synthesizer needs from the engine; tests use a model-free double.
+pub trait ChibiSpeaker: Send + Sync + 'static {
+    fn speak(&self, text: &str, deadline: Instant) -> Result<Vec<f32>, SynthesizeError>;
+    fn sample_rate(&self) -> u32;
+}
+
+struct EngineSpeaker {
+    engine: ChibiEngine,
+    voice: usize,
+}
+
+impl ChibiSpeaker for EngineSpeaker {
+    fn speak(&self, text: &str, deadline: Instant) -> Result<Vec<f32>, SynthesizeError> {
+        self.engine.synthesize(text, self.voice, deadline)
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.engine.sample_rate()
+    }
+}
+
+#[derive(Clone)]
+pub struct ChibiSynthesizer {
+    speaker: Arc<dyn ChibiSpeaker>,
+    identity: String,
+}
+
+impl ChibiSynthesizer {
+    /// Verify all three files and load them. Synchronous: a bad or missing file
+    /// is a refusal to start, never a degraded run.
+    pub fn load(config: &ChibiConfig) -> Result<Self, ChibiStartError> {
+        if !VOICES.contains(&config.voice) {
+            return Err(ChibiStartError::Voice);
+        }
+        let file = |role: &'static str| {
+            config
+                .pin
+                .files
+                .iter()
+                .find(|f| f.role == role)
+                .ok_or(ChibiStartError::Missing(role))
+                .and_then(|f| read_pinned(&config.model_dir, f))
+        };
+        let (tts, yomi, words) = (file(ROLE_TTS)?, file(ROLE_YOMI)?, file(ROLE_WORDS)?);
+        let words =
+            String::from_utf8(words).map_err(|_| ChibiStartError::Load(LoadError::Words))?;
+        let engine = ChibiEngine::load(&tts, &yomi, &words).map_err(ChibiStartError::Load)?;
+        let voice = engine
+            .voice_index(config.voice)
+            .ok_or(ChibiStartError::Load(LoadError::Voices))?;
+        Ok(Self::with_speaker(
+            config,
+            Arc::new(EngineSpeaker { engine, voice }),
+        ))
+    }
+
+    /// A synthesizer over an already built speaker (the test double).
+    pub fn with_speaker(config: &ChibiConfig, speaker: Arc<dyn ChibiSpeaker>) -> Self {
+        // The server's content address does not know this backend's voice, so
+        // it is part of the model identity. Bump `v1` when the front end or the
+        // runtime changes the audio.
+        let mut hasher = Sha256::new();
+        hasher.update(b"aivtuber-chibi-v1\0");
+        hasher.update(bundle_sha256(&config.pin).as_bytes());
+        hasher.update(config.voice.as_bytes());
+        let identity = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Self { speaker, identity }
+    }
+}
+
+impl Synthesizer for ChibiSynthesizer {
+    fn synthesize(
+        &self,
+        text: &str,
+        _settings: &GenerationSettings,
+        deadline: Instant,
+    ) -> Result<Pcm, SynthError> {
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return Err(SynthError::Engine(
+                "chibi: text exceeds the backend limit".to_owned(),
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(SynthError::DeadlineExceeded);
+        }
+        // A panic in the vendored kernels (a shape the checks missed) is a
+        // failed reply with a fixed message.
+        let spoken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.speaker.speak(text, deadline)
+        }))
+        .unwrap_or(Err(SynthesizeError::Engine));
+        let samples = spoken.map_err(|error| match error {
+            SynthesizeError::Deadline => SynthError::DeadlineExceeded,
+            other => SynthError::Engine(other.to_string()),
+        })?;
+        Ok(Pcm {
+            samples,
+            sample_rate: self.speaker.sample_rate(),
+        })
+    }
+
+    fn bundle_sha256(&self) -> &str {
+        &self.identity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::speech_tts::VoiceConfig;
+    use std::time::Duration;
+
+    /// SHA-256 of the bytes `abc`.
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const FAKE: ModelPin = ModelPin {
+        model_id: "fake",
+        files: &[
+            PinnedFile {
+                role: ROLE_TTS,
+                file_name: "tts",
+                size: 3,
+                sha256: ABC,
+            },
+            PinnedFile {
+                role: ROLE_YOMI,
+                file_name: "yomi",
+                size: 3,
+                sha256: ABC,
+            },
+            PinnedFile {
+                role: ROLE_WORDS,
+                file_name: "words",
+                size: 3,
+                sha256: ABC,
+            },
+        ],
+    };
+
+    struct Double(Result<Vec<f32>, SynthesizeError>);
+
+    impl ChibiSpeaker for Double {
+        fn speak(&self, _: &str, _: Instant) -> Result<Vec<f32>, SynthesizeError> {
+            self.0.clone()
+        }
+        fn sample_rate(&self) -> u32 {
+            24_000
+        }
+    }
+
+    fn config(dir: &Path, pin: ModelPin, voice: &'static str) -> ChibiConfig {
+        ChibiConfig {
+            model_dir: dir.to_path_buf(),
+            pin,
+            voice,
+        }
+    }
+
+    fn run(synth: &ChibiSynthesizer, text: &str) -> Result<Pcm, SynthError> {
+        let settings = GenerationSettings::for_text(text, VoiceConfig::default());
+        synth.synthesize(text, &settings, Instant::now() + Duration::from_secs(5))
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("aivtuber-chibi-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn each_of_the_three_files_is_required_and_checked_before_loading() {
+        for (name, role) in [
+            ("tts", ROLE_TTS),
+            ("yomi", ROLE_YOMI),
+            ("words", ROLE_WORDS),
+        ] {
+            let dir = temp_dir(name);
+            for other in ["tts", "yomi", "words"] {
+                std::fs::write(dir.join(other), "abc").unwrap();
+            }
+            let load = || {
+                ChibiSynthesizer::load(&config(&dir, FAKE, "mio"))
+                    .err()
+                    .unwrap()
+            };
+            // All three pass: the refusal is now that `abc` is not a model.
+            assert_eq!(load(), ChibiStartError::Load(LoadError::Tts));
+            std::fs::write(dir.join(name), "abd").unwrap();
+            assert_eq!(load(), ChibiStartError::Digest(role));
+            std::fs::write(dir.join(name), "abcd").unwrap();
+            assert_eq!(load(), ChibiStartError::Size(role));
+            std::fs::remove_file(dir.join(name)).unwrap();
+            assert_eq!(load(), ChibiStartError::Missing(role));
+            let message = load().to_string();
+            assert!(message.starts_with("chibi: "), "{message}");
+            assert!(!message.contains(&*dir.to_string_lossy()), "{message}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn only_the_two_bundled_voices_load_and_each_is_its_own_audio_identity() {
+        let dir = Path::new("unused");
+        assert_eq!(
+            ChibiSynthesizer::load(&config(dir, CHIBI_INT8, "someone")).err(),
+            Some(ChibiStartError::Voice)
+        );
+        let identity = |pin, voice| {
+            let double = Arc::new(Double(Ok(vec![0.0])));
+            ChibiSynthesizer::with_speaker(&config(dir, pin, voice), double)
+                .bundle_sha256()
+                .to_owned()
+        };
+        assert_eq!(identity(CHIBI_INT8, "mio"), identity(CHIBI_INT8, "mio"));
+        assert_ne!(identity(CHIBI_INT8, "mio"), identity(CHIBI_INT8, "yamato"));
+        assert_ne!(identity(CHIBI_INT8, "mio"), identity(CHIBI_INT4, "mio"));
+    }
+
+    #[test]
+    fn failures_are_typed_bounded_and_carry_no_text() {
+        let synth = |result| {
+            ChibiSynthesizer::with_speaker(
+                &config(Path::new("unused"), CHIBI_INT8, "mio"),
+                Arc::new(Double(result)),
+            )
+        };
+        let pcm = run(&synth(Ok(vec![0.5; 24])), "やあ").unwrap();
+        assert_eq!((pcm.samples.len(), pcm.sample_rate), (24, 24_000));
+        let long = "あ".repeat(MAX_TEXT_CHARS + 1);
+        assert!(matches!(
+            run(&synth(Ok(vec![0.5])), &long),
+            Err(SynthError::Engine(m)) if !m.contains('あ')
+        ));
+        assert_eq!(
+            run(&synth(Err(SynthesizeError::Deadline)), "やあ"),
+            Err(SynthError::DeadlineExceeded)
+        );
+        for error in [SynthesizeError::Engine, SynthesizeError::NoSpeech] {
+            assert_eq!(
+                run(&synth(Err(error)), "ひみつ"),
+                Err(SynthError::Engine(error.to_string()))
+            );
+            assert!(!error.to_string().contains("ひみつ"));
+        }
+        let ok = synth(Ok(vec![0.5]));
+        let settings = GenerationSettings::for_text("やあ", VoiceConfig::default());
+        assert_eq!(
+            ok.synthesize("やあ", &settings, Instant::now()),
+            Err(SynthError::DeadlineExceeded)
+        );
+    }
+
+    #[test]
+    fn the_pins_are_well_formed_and_name_both_revisions() {
+        for pin in [CHIBI_INT8, CHIBI_INT4] {
+            let roles: Vec<_> = pin.files.iter().map(|f| f.role).collect();
+            assert_eq!(roles, [ROLE_TTS, ROLE_YOMI, ROLE_WORDS]);
+            for file in pin.files {
+                assert_eq!(file.sha256.len(), 64);
+                assert!(file.size > 0 && file.size < 32 * 1024 * 1024);
+            }
+        }
+        for revision in [CHIBI_TTS_REVISION, CHIBI_YOMI_REVISION] {
+            assert_eq!(revision.len(), 40);
+        }
+    }
+
+    /// The only test that runs real weights:
+    /// `AIVTUBER_CHIBI_MODEL_DIR=<dir> cargo test -p aivtuber-adapters --release chibi_real -- --ignored`
+    #[test]
+    #[ignore = "needs the operator's chibi model files (AIVTUBER_CHIBI_MODEL_DIR)"]
+    fn chibi_real_weights_speak_deterministically_and_honour_the_deadline() {
+        let dir = PathBuf::from(std::env::var("AIVTUBER_CHIBI_MODEL_DIR").expect("model dir"));
+        for pin in [CHIBI_INT8, CHIBI_INT4] {
+            for voice in VOICES {
+                let synth = ChibiSynthesizer::load(&config(&dir, pin, voice)).unwrap();
+                let text = "今日はいい天気ですね。OBSで配信を始めます！";
+                let pcm = run(&synth, text).unwrap();
+                assert_eq!(pcm.sample_rate, 24_000);
+                let seconds = pcm.samples.len() as f32 / 24_000.0;
+                assert!((1.5..12.0).contains(&seconds), "{seconds}");
+                let peak = pcm.samples.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+                assert!(peak > 0.05 && peak <= 0.991, "{peak}");
+                assert_eq!(run(&synth, text).unwrap(), pcm);
+                assert!(matches!(run(&synth, "。！？"), Err(SynthError::Engine(_))));
+                let settings = GenerationSettings::for_text(text, VoiceConfig::default());
+                let soon = Instant::now() + Duration::from_millis(20);
+                assert_eq!(
+                    synth.synthesize(text, &settings, soon),
+                    Err(SynthError::DeadlineExceeded)
+                );
+            }
+        }
+    }
+}
