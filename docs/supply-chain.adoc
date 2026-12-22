@@ -331,3 +331,23 @@ Licences and training data, as the two model cards state them (read at those rev
 * *chibi-yomi:* weights, code and `words.tsv` Apache-2.0. Pretrained on Japanese Wikipedia sentences (CC BY-SA 4.0), then fine-tuned on unpublished LLM-written data.
 
 Keep an "AI-generated voice" disclosure on stream; the app prints it at start. The release archive carries chibi-runtime's licence in `THIRD-PARTY-NOTICES.txt` (`packaging/third-party/chibi-runtime-LICENSE.txt`), because its code is compiled into `aivtuber-app`.
+
+=== Mecari, the optional reader (`AIVTUBER_CHIBI_READER=mecari`, issue #616)
+
+*Reuse decision: wrap.* https://github.com/google/mecari[google/mecari]'s WebAssembly build is run in the app process by the https://github.com/wasmi-labs/wasmi[wasmi] interpreter (`crates/chibi/src/mecari.rs`). The build is Emscripten output with embind bindings, so the host implements only the imports it calls: the class registrations, the `invoke_*` trampolines (a C++ throw ends the call as a trap), the vectors' element wrapper, heap growth and an empty environment; every other import traps. The module has no file, socket, clock or environment access, its memory is capped at 384 MiB, and after a failed call the instance is thrown away and built again. The reading rules of chibi-runtime `mecari/index.mjs` (tag `mecari-v0.1.1`, Apache-2.0) are ported to Rust and checked against its test cases.
+
+Why not the other routes:
+
+* *Native build of google/mecari:* Bazel; 64-bit Linux, Clang and libc++ 22 or later only (its README; enforced at compile time by its Gloop dependency). It does not build with MSVC, so the Windows archive could not carry it.
+* *Sidecar running `chibi-runtime-mecari`:* Node 22 or later would be a new thing for the operator to install.
+* *Rust port:* the analyzer and its libraries (lattice, pitch-accent search, number and foreign-script verbalizers) are far larger than the need.
+* *wasmtime instead of wasmi:* a sentence reads in under 10 ms instead of 20 to 70 ms, but synthesis of the same sentence takes hundreds; it needs a JIT (executable memory) and several times the packages, and its start was not faster in this build.
+
+Supply chain: `wasmi` 2.0.6 (MIT OR Apache-2.0) with `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser` and three small crates enter `Cargo.lock`; `cargo deny --locked check` passes. *Owner:* #616. *Revisit:* a newer Mecari build (its JavaScript interface is its demo page's and not stable, so a new pin needs the host re-checked), a published C API, or a wasmi advisory.
+
+Files, operator-downloaded, not redistributed; both from `simulacra-inc/mecari-web` at revision `41b8a8faf84375525da1f8103066c6da9a260897` (an unofficial copy by Simulacra of Google's files):
+
+* `mecari_wasm_wrapper.wasm`: the demo page's build of google/mecari commit `00416d6d72baf77b68d848cb88bb68dd93cab6fe`. Google publishes no checksum for it, so the pin records the bytes of that copy; it is not verified against Google beyond that.
+* `models/mecari_prons_pitch.bin.xz`: the model of google/mecari release `models-20261217`; the digest equals the one in that release's `SHA256SUMS.txt`.
+
+google/mecari is Apache-2.0 and states that its released models are too; the training data is not open source. This is not endorsed by Google.

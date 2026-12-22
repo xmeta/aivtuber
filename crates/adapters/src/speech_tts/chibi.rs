@@ -2,9 +2,10 @@
 //! [`aivtuber_chibi`] runtime (vendored chibi-runtime v0.1.0), behind the same
 //! server and wire contract as every other backend.
 //!
-//! * Every line goes text -> chibi-yomi reading (with `words.tsv`) ->
-//!   chibi-tts. The engine cannot be built without chibi-yomi.
-//! * The operator places three files in one directory. All three are checked at
+//! * Every line goes text -> reading -> chibi-tts. The reader is chibi-yomi
+//!   (with `words.tsv`) by default; the `*_MECARI` pins select Google's Mecari
+//!   instead (issue #616), run as WebAssembly in this process.
+//! * The operator places the pin's files in one directory. All are checked at
 //!   start (size before anything is read, then SHA-256 of the very bytes that
 //!   are loaded) and any failure refuses the start. Nothing is downloaded.
 //! * The voice is one of the two bundled ones (`yamato`, `mio`), chosen by
@@ -42,6 +43,29 @@ pub const CHIBI_YOMI_REVISION: &str = "d76d99c3c193db5bdd3086cb1723e80fb70749fd"
 const ROLE_TTS: &str = "tts";
 const ROLE_YOMI: &str = "yomi";
 const ROLE_WORDS: &str = "words";
+const ROLE_MECARI_WASM: &str = "mecari-wasm";
+const ROLE_MECARI_MODEL: &str = "mecari-model";
+
+/// Hugging Face `simulacra-inc/mecari-web` revision the Mecari pins come from:
+/// Google's demo build of google/mecari commit
+/// `00416d6d72baf77b68d848cb88bb68dd93cab6fe` and the model of its release
+/// `models-20261217`.
+pub const MECARI_REVISION: &str = "41b8a8faf84375525da1f8103066c6da9a260897";
+
+const MECARI_WASM: PinnedFile = PinnedFile {
+    role: ROLE_MECARI_WASM,
+    file_name: "mecari_wasm_wrapper.wasm",
+    size: 3_898_491,
+    sha256: "69c14d61eba02209a4a400afef22d891a5647f79cde2496fe0b2b48e3bcadc1e",
+};
+
+/// The same bytes as `mecari_prons_pitch.bin.xz` of Google's release.
+const MECARI_MODEL: PinnedFile = PinnedFile {
+    role: ROLE_MECARI_MODEL,
+    file_name: "mecari_prons_pitch.bin.xz",
+    size: 25_312_888,
+    sha256: "661a8400f6e15a846ba435a8cb00023c32d87fa724ef3b0850cb06c93bcef3d8",
+};
 
 /// chibi-yomi's dictionary, the same file for both weight types.
 const WORDS: PinnedFile = PinnedFile {
@@ -92,13 +116,33 @@ pub const CHIBI_INT4: ModelPin = ModelPin {
     ],
 };
 
+/// [`CHIBI_INT8`]'s voice with Mecari as the reader.
+pub const CHIBI_INT8_MECARI: ModelPin = ModelPin {
+    model_id: "chibi-tts-int8-mecari",
+    files: &[CHIBI_INT8.files[0], MECARI_WASM, MECARI_MODEL],
+};
+
+/// [`CHIBI_INT4`]'s voice with Mecari as the reader.
+pub const CHIBI_INT4_MECARI: ModelPin = ModelPin {
+    model_id: "chibi-tts-int4-mecari",
+    files: &[CHIBI_INT4.files[0], MECARI_WASM, MECARI_MODEL],
+};
+
+/// Whether `pin` reads with Mecari.
+pub fn uses_mecari(pin: &ModelPin) -> bool {
+    pin.files.iter().any(|f| f.role == ROLE_MECARI_MODEL)
+}
+
+/// The start notice of a Mecari pin.
+pub const MECARI_LICENCE_NOTICE: &str = "voice chibi-tts (simulacra-inc, Apache-2.0) with readings by Google's Mecari (Apache-2.0, not endorsed by Google); chibi-tts is distilled from Irodori-TTS v4.1-Small; keep an \"AI-generated voice\" disclosure on stream (docs/supply-chain.adoc)";
+
 /// One-line notice printed at start.
 pub const VOICE_LICENCE_NOTICE: &str = "voice chibi-tts with readings by chibi-yomi (simulacra-inc, Apache-2.0); chibi-tts is distilled from Irodori-TTS v4.1-Small and chibi-yomi was pretrained on Wikipedia text; keep an \"AI-generated voice\" disclosure on stream (docs/supply-chain.adoc)";
 
 /// Operator configuration. Never taken from a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChibiConfig {
-    /// The directory holding the three files of `pin`.
+    /// The directory holding the files of `pin`.
     pub model_dir: PathBuf,
     pub pin: ModelPin,
     /// One of [`VOICES`].
@@ -106,6 +150,7 @@ pub struct ChibiConfig {
 }
 
 /// Why the backend refused to start. Fixed texts: no path, byte or spoken text.
+/// A problem with one of Mecari's files names the variables that select it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChibiStartError {
     Voice,
@@ -120,6 +165,12 @@ fn file_label(role: &str) -> &'static str {
     match role {
         ROLE_TTS => "the chibi-tts model",
         ROLE_YOMI => "the chibi-yomi model",
+        ROLE_MECARI_WASM => {
+            "mecari_wasm_wrapper.wasm (AIVTUBER_CHIBI_READER=mecari, AIVTUBER_CHIBI_MODEL_DIR)"
+        }
+        ROLE_MECARI_MODEL => {
+            "mecari_prons_pitch.bin.xz (AIVTUBER_CHIBI_READER=mecari, AIVTUBER_CHIBI_MODEL_DIR)"
+        }
         _ => "the chibi-yomi dictionary (words.tsv)",
     }
 }
@@ -204,7 +255,7 @@ pub struct ChibiSynthesizer {
 }
 
 impl ChibiSynthesizer {
-    /// Verify all three files and load them. Synchronous: a bad or missing file
+    /// Verify all the pin's files and load them. Synchronous: a bad or missing file
     /// is a refusal to start, never a degraded run.
     pub fn load(config: &ChibiConfig) -> Result<Self, ChibiStartError> {
         if !VOICES.contains(&config.voice) {
@@ -219,10 +270,17 @@ impl ChibiSynthesizer {
                 .ok_or(ChibiStartError::Missing(role))
                 .and_then(|f| read_pinned(&config.model_dir, f))
         };
-        let (tts, yomi, words) = (file(ROLE_TTS)?, file(ROLE_YOMI)?, file(ROLE_WORDS)?);
-        let words =
-            String::from_utf8(words).map_err(|_| ChibiStartError::Load(LoadError::Words))?;
-        let engine = ChibiEngine::load(&tts, &yomi, &words).map_err(ChibiStartError::Load)?;
+        let tts = file(ROLE_TTS)?;
+        let engine = if uses_mecari(&config.pin) {
+            let (wasm, model) = (file(ROLE_MECARI_WASM)?, file(ROLE_MECARI_MODEL)?);
+            ChibiEngine::load_with_mecari(&tts, &wasm, model)
+        } else {
+            let (yomi, words) = (file(ROLE_YOMI)?, file(ROLE_WORDS)?);
+            let words =
+                String::from_utf8(words).map_err(|_| ChibiStartError::Load(LoadError::Words))?;
+            ChibiEngine::load(&tts, &yomi, &words)
+        }
+        .map_err(ChibiStartError::Load)?;
         let voice = engine
             .voice_index(config.voice)
             .ok_or(ChibiStartError::Load(LoadError::Voices))?;
@@ -491,16 +549,51 @@ mod tests {
     }
 
     #[test]
+    fn mecari_pins_are_their_own_identity_and_a_bad_file_names_the_variable() {
+        for (mecari, yomi) in [
+            (CHIBI_INT8_MECARI, CHIBI_INT8),
+            (CHIBI_INT4_MECARI, CHIBI_INT4),
+        ] {
+            assert!(uses_mecari(&mecari) && !uses_mecari(&yomi));
+            assert_eq!(mecari.files[0], yomi.files[0], "the same voice file");
+            let identity = |pin| {
+                let double = Arc::new(Double(Ok(vec![0.0])));
+                ChibiSynthesizer::with_speaker(&config(Path::new("unused"), pin, "mio"), double)
+                    .bundle_sha256()
+                    .to_owned()
+            };
+            assert_ne!(identity(mecari), identity(yomi));
+        }
+        for role in [ROLE_MECARI_WASM, ROLE_MECARI_MODEL] {
+            for error in [
+                ChibiStartError::Missing(role),
+                ChibiStartError::Size(role),
+                ChibiStartError::Digest(role),
+            ] {
+                let message = error.to_string();
+                assert!(message.contains("AIVTUBER_CHIBI_READER"), "{message}");
+                assert!(message.contains("AIVTUBER_CHIBI_MODEL_DIR"), "{message}");
+            }
+        }
+    }
+
+    #[test]
     fn the_pins_are_well_formed_and_name_both_revisions() {
         for pin in [CHIBI_INT8, CHIBI_INT4] {
             let roles: Vec<_> = pin.files.iter().map(|f| f.role).collect();
             assert_eq!(roles, [ROLE_TTS, ROLE_YOMI, ROLE_WORDS]);
+        }
+        for pin in [CHIBI_INT8_MECARI, CHIBI_INT4_MECARI] {
+            let roles: Vec<_> = pin.files.iter().map(|f| f.role).collect();
+            assert_eq!(roles, [ROLE_TTS, ROLE_MECARI_WASM, ROLE_MECARI_MODEL]);
+        }
+        for pin in [CHIBI_INT8, CHIBI_INT4, CHIBI_INT8_MECARI, CHIBI_INT4_MECARI] {
             for file in pin.files {
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file.size > 0 && file.size < 32 * 1024 * 1024);
             }
         }
-        for revision in [CHIBI_TTS_REVISION, CHIBI_YOMI_REVISION] {
+        for revision in [CHIBI_TTS_REVISION, CHIBI_YOMI_REVISION, MECARI_REVISION] {
             assert_eq!(revision.len(), 40);
         }
     }
@@ -511,7 +604,8 @@ mod tests {
     #[ignore = "needs the operator's chibi model files (AIVTUBER_CHIBI_MODEL_DIR)"]
     fn chibi_real_weights_speak_deterministically_and_honour_the_deadline() {
         let dir = PathBuf::from(std::env::var("AIVTUBER_CHIBI_MODEL_DIR").expect("model dir"));
-        for pin in [CHIBI_INT8, CHIBI_INT4] {
+        // The directory also needs Mecari's two files.
+        for pin in [CHIBI_INT8, CHIBI_INT4, CHIBI_INT8_MECARI] {
             for voice in VOICES {
                 let synth = ChibiSynthesizer::load(&config(&dir, pin, voice)).unwrap();
                 let text = "今日はいい天気ですね。OBSで配信を始めます！";

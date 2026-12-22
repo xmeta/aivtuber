@@ -3,8 +3,8 @@
 //!
 //! `AIVTUBER_TTS_BACKEND=chibi` starts the TTS bridge *inside this process* on
 //! an ephemeral loopback port, like the other in-process backends, with a
-//! [`ChibiSynthesizer`] behind it: chibi-yomi reads each line and chibi-tts
-//! speaks it, on the CPU, with no child process and no engine to install.
+//! [`ChibiSynthesizer`] behind it: a reader (chibi-yomi by default, or Mecari)
+//! reads each line and chibi-tts speaks it, on the CPU, with no child process and no engine to install.
 //!
 //! The model files are placed by the operator. They are verified and loaded at
 //! start; a missing or changed file is a startup error, unlike the backends
@@ -16,13 +16,15 @@
 //! | `AIVTUBER_CHIBI_MODEL_DIR` | required: the directory with the chibi-tts and chibi-yomi GGUF files and `words.tsv` |
 //! | `AIVTUBER_CHIBI_WEIGHTS` | `int8` (default) or `int4` |
 //! | `AIVTUBER_CHIBI_VOICE` | `yamato` (default) or `mio` |
+//! | `AIVTUBER_CHIBI_READER` | `yomi` (default) or `mecari`: with `mecari` the model directory holds the chibi-tts GGUF, `mecari_wasm_wrapper.wasm` and `mecari_prons_pitch.bin.xz` |
 //! | `AIVTUBER_CHIBI_TIMEOUT_MS` | total budget for one synthesis, default 12000 |
 //! | `AIVTUBER_CHIBI_AMPLITUDE_VISEMES` | derive a mouth track from the audio, default on |
 
 use crate::CompositionProfile;
 use crate::voicevox_bridge::{TTS_BACKEND_VAR, start_loopback_bridge};
 use aivtuber_adapters::speech_tts::chibi::{
-    CHIBI_INT4, CHIBI_INT8, ChibiConfig, ChibiSynthesizer, VOICE_LICENCE_NOTICE, VOICES,
+    CHIBI_INT4, CHIBI_INT4_MECARI, CHIBI_INT8, CHIBI_INT8_MECARI, ChibiConfig, ChibiSynthesizer,
+    MECARI_LICENCE_NOTICE, VOICE_LICENCE_NOTICE, VOICES, uses_mecari,
 };
 use aivtuber_adapters::speech_tts::server::ServerHandle;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ use std::time::Duration;
 pub const CHIBI_MODEL_DIR_VAR: &str = "AIVTUBER_CHIBI_MODEL_DIR";
 pub const CHIBI_WEIGHTS_VAR: &str = "AIVTUBER_CHIBI_WEIGHTS";
 pub const CHIBI_VOICE_VAR: &str = "AIVTUBER_CHIBI_VOICE";
+pub const CHIBI_READER_VAR: &str = "AIVTUBER_CHIBI_READER";
 pub const CHIBI_TIMEOUT_VAR: &str = "AIVTUBER_CHIBI_TIMEOUT_MS";
 pub const CHIBI_VISEMES_VAR: &str = "AIVTUBER_CHIBI_AMPLITUDE_VISEMES";
 
@@ -52,6 +55,7 @@ pub enum ChibiSettingsError {
     MissingModelDir,
     InvalidWeights,
     InvalidVoice,
+    InvalidReader,
     InvalidTimeout,
     InvalidFlag,
 }
@@ -77,6 +81,7 @@ impl std::fmt::Display for ChibiSettingsError {
             ),
             Self::InvalidWeights => write!(f, "{CHIBI_WEIGHTS_VAR} must be int8 or int4"),
             Self::InvalidVoice => write!(f, "{CHIBI_VOICE_VAR} must be yamato or mio"),
+            Self::InvalidReader => write!(f, "{CHIBI_READER_VAR} must be yomi or mecari"),
             Self::InvalidTimeout => {
                 write!(f, "{CHIBI_TIMEOUT_VAR} must be 1 to 120000 milliseconds")
             }
@@ -123,10 +128,21 @@ impl ChibiSettings {
             }
         }
         let model_dir = get(CHIBI_MODEL_DIR_VAR).ok_or(ChibiSettingsError::MissingModelDir)?;
-        let pin = match lower(CHIBI_WEIGHTS_VAR).as_deref() {
-            None | Some("int8") => CHIBI_INT8,
-            Some("int4") => CHIBI_INT4,
+        let int4 = match lower(CHIBI_WEIGHTS_VAR).as_deref() {
+            None | Some("int8") => false,
+            Some("int4") => true,
             Some(_) => return Err(ChibiSettingsError::InvalidWeights),
+        };
+        let mecari = match lower(CHIBI_READER_VAR).as_deref() {
+            None | Some("yomi") => false,
+            Some("mecari") => true,
+            Some(_) => return Err(ChibiSettingsError::InvalidReader),
+        };
+        let pin = match (int4, mecari) {
+            (false, false) => CHIBI_INT8,
+            (true, false) => CHIBI_INT4,
+            (false, true) => CHIBI_INT8_MECARI,
+            (true, true) => CHIBI_INT4_MECARI,
         };
         let voice = match lower(CHIBI_VOICE_VAR) {
             None => VOICES[0],
@@ -223,7 +239,14 @@ impl ChibiBridge {
                     "off"
                 },
             ),
-            format!("chibi: {VOICE_LICENCE_NOTICE}"),
+            format!(
+                "chibi: {}",
+                if uses_mecari(&self.settings.config.pin) {
+                    MECARI_LICENCE_NOTICE
+                } else {
+                    VOICE_LICENCE_NOTICE
+                }
+            ),
         ]
     }
 }
@@ -284,6 +307,19 @@ mod tests {
         assert_eq!(settings.model_alias(), "chibi-tts-int4-mio");
         assert_eq!(settings.synth_timeout, Duration::from_millis(9_000));
         assert!(!settings.amplitude_visemes);
+        assert_eq!(
+            resolve(&with(&[(CHIBI_READER_VAR, "yomi")]))
+                .unwrap()
+                .unwrap()
+                .config
+                .pin,
+            CHIBI_INT8,
+            "yomi is the unset default"
+        );
+        let settings = resolve(&with(&[(CHIBI_READER_VAR, "Mecari")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings.model_alias(), "chibi-tts-int8-mecari-yamato");
     }
 
     #[test]
@@ -307,6 +343,7 @@ mod tests {
         for (name, bad) in [
             (CHIBI_WEIGHTS_VAR, "f32"),
             (CHIBI_VOICE_VAR, "someone.wav"),
+            (CHIBI_READER_VAR, "haqumei"),
             (CHIBI_TIMEOUT_VAR, "0"),
             (CHIBI_VISEMES_VAR, "maybe"),
         ] {

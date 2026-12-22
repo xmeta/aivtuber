@@ -164,6 +164,12 @@ Record the result as one of:
 |A git dependency is not accepted by the +deny.toml+ sources policy, the upstream crate sets a global allocator, and a sidecar would add a process and a protocol around the same source. Opt-in (+AIVTUBER_TTS_BACKEND=chibi+); weights and dictionary are operator-provided and SHA-256 pinned. See link:supply-chain.adoc[supply-chain] section 12.
 |#611
 
+|Optional Japanese reader with pitch accent for chibi-tts
+|Google's Mecari (Apache-2.0) as WebAssembly, the build chibi-runtime's +mecari/+ package uses; wasmi (MIT/Apache-2.0)
+|Wrap: the WebAssembly in-process under the wasmi interpreter; partial reuse of chibi-runtime's reading rules (ported)
+|Native google/mecari builds with Bazel on 64-bit Linux with Clang and libc++ 22+ only, so not for Windows/MSVC; upstream's JavaScript package or a sidecar would make Node 22+ an operator prerequisite; a Rust port is out of proportion; wasmtime would add a JIT and several times the packages for time the synthesis does not notice. Opt-in (+AIVTUBER_CHIBI_READER=mecari+); files are operator-provided and SHA-256 pinned. See link:supply-chain.adoc[supply-chain] section 12.
+|#616
+
 |Agent long-term memory service
 |Hindsight; Graphiti
 |Optional sidecar / MCP; benchmark first

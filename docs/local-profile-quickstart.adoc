@@ -630,10 +630,29 @@ AIVTUBER_CHIBI_MODEL_DIR=C:\path\to\local-assets\chibi
 # optional
 AIVTUBER_CHIBI_WEIGHTS=int8             # int8 (default) or int4
 AIVTUBER_CHIBI_VOICE=yamato             # yamato (default) or mio
+AIVTUBER_CHIBI_READER=yomi              # yomi (default) or mecari, see below
 AIVTUBER_CHIBI_TIMEOUT_MS=12000         # total budget for one synthesis (default 12000)
 AIVTUBER_CHIBI_AMPLITUDE_VISEMES=true   # mouth movement from the audio envelope (default on)
 ----
 . Start as usual. The start-up line `chibi: model=chibi-tts-int8-yamato ...` names the choice. The app never downloads these files. If one of the three is missing, has another size or another SHA-256, the app stops at start and names which one.
+
+[#chibi-mecari]
+*Optional reader: Mecari (issue #616).* `AIVTUBER_CHIBI_READER=mecari` reads each line with https://github.com/google/mecari[Google's Mecari] (pronunciation and pitch accent, Apache-2.0) instead of chibi-yomi; unset or `yomi` changes nothing. It runs as WebAssembly inside the app, so there is still nothing to install. Put two more files in the same directory; chibi-yomi and `words.tsv` are then not needed. They come from https://huggingface.co/simulacra-inc/mecari-web[simulacra-inc/mecari-web], an unofficial copy of Google's browser build and model, at a fixed revision:
+
+[source,sh]
+----
+hf download simulacra-inc/mecari-web mecari_wasm_wrapper.wasm models/mecari_prons_pitch.bin.xz --revision 41b8a8faf84375525da1f8103066c6da9a260897 --local-dir dl/mecari
+# then put mecari_wasm_wrapper.wasm and mecari_prons_pitch.bin.xz (without models/) beside the chibi-tts file
+----
+
+[cols="3,1,5",options="header"]
+|===
+|File |Bytes |SHA-256
+|`mecari_wasm_wrapper.wasm` |3,898,491 |`69c14d61eba02209a4a400afef22d891a5647f79cde2496fe0b2b48e3bcadc1e`
+|`mecari_prons_pitch.bin.xz` |25,312,888 |`661a8400f6e15a846ba435a8cb00023c32d87fa724ef3b0850cb06c93bcef3d8`
+|===
+
+On a Ryzen 7 3700X, on ten Japanese sentences (41 s of speech), speaking took about as long with either reader (3.6 to 3.9 s), but the start is about 6 s longer (the model is unpacked and loaded in the interpreter) and the process holds about 190 MiB against about 30 MiB with chibi-yomi int8. No low-end CPU has been measured. `words.tsv` is chibi-yomi's dictionary and is not applied with Mecari. A missing or changed file stops the start with a message naming `AIVTUBER_CHIBI_READER` and `AIVTUBER_CHIBI_MODEL_DIR`. The start-up line then reads `chibi: model=chibi-tts-int8-mecari-yamato ...`. Which reader sounds better has not been judged; try both on your own lines.
 
 Audio is 24 kHz mono, and the same text and voice give the same audio. One synthesis takes at most 500 characters. A reply past its deadline or one chibi cannot read (for example punctuation only) becomes the non-verbal reaction. Keep an "AI-generated voice" line where viewers see it; training-data notes are in `docs/supply-chain.adoc` section 12.
 
@@ -774,6 +793,7 @@ No model, voice file or avatar model is bundled or redistributed by this reposit
 |ReazonSpeech k2-v2 int8 (default STT) |Weights Apache-2.0 per the model card |*Provenance note:* trained on the ReazonSpeech corpus (Japanese TV broadcasts), which is gated; access to the corpus is conditional on using it solely for information analysis under Article 30-4 of the Japanese Copyright Act. That is a term of the dataset, not stated as a restriction on the released weights. This project does not redistribute the weights and records the provenance in `docs/supply-chain.adoc`; revisit if the publisher states a restriction.
 |NVIDIA parakeet-tdt_ctc-0.6b-ja int8 (optional STT, `AIVTUBER_SPEECH_STT_MODEL=parakeet-ja`) |CC-BY-4.0 |*Attribution required* if you select it: "Contains NVIDIA parakeet-tdt_ctc-0.6b-ja (NVIDIA, CC-BY-4.0, https://huggingface.co/nvidia/parakeet-tdt_ctc-0.6b-ja), converted to ONNX by the sherpa-onnx project (k2-fsa)." (Not fetched by `fetch-local-profile.mjs`; `node scripts/fetch-sherpa-onnx.mjs model parakeet-ja <dir>`.)
 |Supertonic 3 weights (TTS voice) |OpenRAIL-M (the sample code in the archive is MIT) |*Disclose that the voice is machine-generated.* One of the use restrictions is to publish AI-generated content without clearly disclosing it. Keep an "AI-generated voice" line where viewers see it (channel or stream description, or an overlay text); the runtime cannot show it for you and only prints a start-up notice. The other restrictions (no unlawful use, no harm to minors, no disinformation, no harassment or discrimination, no impersonation or deepfakes without consent, no fully automated legal/medical/law-enforcement decisions) pass on to you. The licensor claims no rights in the audio; you are accountable for it. Licence text (BigScience OpenRAIL-M) at the pinned revision `3cadd1ee6394adea1bd021217a0e650ede09a323`: https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE.
+|Mecari (optional, not shipped; `AIVTUBER_CHIBI_READER=mecari`) |Apache-2.0 (google/mecari, code and released models) |Not endorsed by Google; training data not published. See <<chibi-mecari>>.
 |chibi-tts and chibi-yomi (optional, not shipped weights; `AIVTUBER_TTS_BACKEND=chibi`) |Weights Apache-2.0; the runtime parts compiled into the app are Apache-2.0 (chibi-runtime) |*Disclose that the voice is machine-generated.* chibi-tts is distilled from Irodori-TTS v4.1-Small; chibi-yomi was pretrained on Wikipedia text. See <<chibi-voice>> and `docs/supply-chain.adoc` section 12.
 |VOICEVOX ENGINE and voices (optional, not shipped; `AIVTUBER_TTS_BACKEND=voicevox`) |Engine LGPL-3.0 (or separate licence), run as a separate process; voices under the VOICEVOX terms plus per-character terms |No default character ships; you choose the speaker. *Show the credit line* (`VOICEVOX:<character name>`) and follow your character's own terms; see <<voicevox-terms>>. The startup log prints the credit line you configured.
 |Aivis Cloud API and AivisHub models (optional, not shipped; `AIVTUBER_TTS_BACKEND=aivis-cloud`) |Aivis Cloud API terms; each model under its own AivisHub licence |*Reply text is sent to the service.* No default voice ships; you choose the model, own its licence and credit line (`AIVTUBER_AIVIS_CREDIT`, printed at start) and pay for the credits used. See the Aivis Cloud section above.
