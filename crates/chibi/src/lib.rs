@@ -29,6 +29,7 @@ mod tts;
 #[allow(clippy::all, dead_code, unused_imports, unused_variables, mismatched_lifetime_syntaxes)]
 mod yomi;
 
+mod ages;
 mod engine;
 mod frontend;
 mod mecari;
