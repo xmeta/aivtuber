@@ -293,10 +293,10 @@ impl ChibiSynthesizer {
     /// A synthesizer over an already built speaker (the test double).
     pub fn with_speaker(config: &ChibiConfig, speaker: Arc<dyn ChibiSpeaker>) -> Self {
         // The server's content address does not know this backend's voice, so
-        // it is part of the model identity. Bump `v1` when the front end or the
+        // it is part of the model identity. Bump `v2` when the front end or the
         // runtime changes the audio.
         let mut hasher = Sha256::new();
-        hasher.update(b"aivtuber-chibi-v1\0");
+        hasher.update(b"aivtuber-chibi-v2\0");
         hasher.update(bundle_sha256(&config.pin).as_bytes());
         hasher.update(config.voice.as_bytes());
         let identity = hasher
