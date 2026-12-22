@@ -299,3 +299,35 @@ New locked packages (15, none bumps an existing one): `cliclack` 0.5.7 (MIT), `c
 * *Unsigned binaries.* No Authenticode signing and no notarisation. Windows SmartScreen may warn; the published checksums are the integrity channel. Signing needs a certificate (cost, identity and key custody) and is a later decision under #294.
 * Linux archives depend on the system `libasound2` and `libssl3` and on a glibc no older than the build host's.
 * The engine libraries are loaded from the install directory and checked by SHA-256 (section 9's residual risk applies unchanged).
+
+== 12. chibi-tts and chibi-yomi (`AIVTUBER_TTS_BACKEND=chibi`, issue #611)
+
+=== Reuse decision
+
+*Partial reuse (vendored, pinned subset) plus a small port.* https://github.com/simulacra-inc/chibi-runtime[chibi-runtime] (Apache-2.0) at tag `v0.1.0` (commit `a82aaf2b710fa56668dff4796886e540f068f5a6`): the files of `chibi-core`, `chibi-tts` and `chibi-yomi` that native inference needs are copied to `crates/chibi/src/{base,tts,yomi}`, and `js/frontend.js` is ported to `crates/chibi/src/frontend.rs` and checked against the JavaScript on golden vectors. Changes: import paths, and a cooperative deadline in `tts/model.rs` (marked `aivtuber patch`). The copied files are not reformatted or linted.
+
+Why not the earlier reuse modes:
+
+* *Git dependency (adopt/wrap):* `deny.toml` accepts no git source and the crates are `publish = false`; `chibi-core` also declares a `#[global_allocator]` (a byte counter for the browser) that would replace the allocator of every binary linking it; upstream builds its SIMD kernels for `wasm32` only, and the text-to-ids step exists only in JavaScript.
+* *Sidecar binary:* would carry the same source and the same port, plus a process and a protocol. The synthesis is memory-safe Rust on the CPU with a cooperative deadline, so a child adds little.
+* *Python (`chibi-tts` CLI) or WebAssembly in Node:* a second runtime on the low-end target.
+
+No new external package enters a lock file: `aivtuber-chibi` depends on `icu_normalizer`, already locked (`serde_json`, dev only, as well). The one `unsafe` in compiled native code is in `base/gguf.rs` (an aligned `f32` view of the model bytes) and in `engine.rs` (the aligned, process-lifetime copy of those bytes); the files are only loaded after their SHA-256 matches. *Owner:* #611. *Revisit:* when upstream publishes the crates or a native reader front end, or changes the model layout (`chibi.layout` 2 is what the vendored readers accept).
+
+=== Models: pins, provenance, no redistribution
+
+The operator downloads the files; nothing is fetched at build or run time and nothing is redistributed. Sizes and digests are in `crates/adapters/src/speech_tts/chibi.rs` (they match upstream's `js/catalog.mjs`) and in the quickstart.
+
+[cols="2,3,4",options="header"]
+|===
+|Repository |Revision |Files
+|`simulacra-inc/chibi-tts` |`dbf18c4be44f3f77beb3187d861aacb60336462f` |`chibi-runtime/chibi-tts-int8.gguf` or `-int4.gguf`
+|`simulacra-inc/chibi-yomi` |`d76d99c3c193db5bdd3086cb1723e80fb70749fd` |`chibi-runtime/chibi-yomi-int8.gguf` or `-int4.gguf`, `words.tsv`
+|===
+
+Licences and training data, as the two model cards state them (read at those revisions; not independently verified):
+
+* *chibi-tts:* weights and code Apache-2.0 (code derived from `tiny-voca`, Apache-2.0). Every training clip is speech synthesized by Irodori-TTS v4.1-Small and its codec (MIT, Aratako) in voices designed from text captions, from LLM-written sentences (CC0). The card says the teacher's official output carries a SilentCipher watermark; it says nothing about chibi-tts output, and none should be assumed. Readings in training came from Haqumei (Apache-2.0; BSD-3-Clause dictionaries).
+* *chibi-yomi:* weights, code and `words.tsv` Apache-2.0. Pretrained on Japanese Wikipedia sentences (CC BY-SA 4.0), then fine-tuned on unpublished LLM-written data.
+
+Keep an "AI-generated voice" disclosure on stream; the app prints it at start. The release archive carries chibi-runtime's licence in `THIRD-PARTY-NOTICES.txt` (`packaging/third-party/chibi-runtime-LICENSE.txt`), because its code is compiled into `aivtuber-app`.

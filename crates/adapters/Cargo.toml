@@ -35,6 +35,7 @@ sherpa-stt = ["dep:sherpa-onnx"]
 sherpa-tts = ["dep:sherpa-onnx"]
 
 [dependencies]
+aivtuber-chibi = { path = "../chibi" }
 aivtuber-domain = { path = "../domain" }
 aivtuber-proctree = { path = "../proctree" }
 base64 = "0.23.1"

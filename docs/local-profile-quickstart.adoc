@@ -581,6 +581,62 @@ AIVTUBER_SPEECHCPP_AMPLITUDE_VISEMES=true         # mouth movement from the audi
 
 A reply that passes its deadline is cancelled; a cancelled request that is still running (one sampler step can be long on a CPU) is waited for by the next reply, within that reply's own deadline. If the worker exits, writes a line that is not part of its protocol, or still has not ended a cancelled request by then, the reply fails like any TTS failure, the worker is killed, and a new one starts loading in the background. A reply never waits for a model load: until the worker is ready, replies fall back at once. Output is 48 kHz. `--verbose` shows the worker's own log lines (`speech-cpp: ...`). Tests: `cargo test --locked -p aivtuber-adapters --test speech_cpp_worker` (the backend against `speech-cpp-worker-double`, no model) and `cargo test --locked -p aivtuber-app --lib speechcpp`.
 
+[#chibi-voice]
+=== Optional: chibi-tts, a voice for low-end CPUs (issue #611)
+
+*Opt-in, not the default.* `AIVTUBER_TTS_BACKEND=chibi` speaks with https://github.com/simulacra-inc/chibi-tts[chibi-tts] and reads each line with https://huggingface.co/simulacra-inc/chibi-yomi[chibi-yomi] (both simulacra-inc, Apache-2.0). Both run on the CPU inside the app: no GPU, Python, Node, server or child process. The three model files are 16 MB (int8) or 10 MB (int4), against about 145 MB for the default Supertonic voice.
+
+On a Ryzen 7 3700X, on ten Japanese sentences and one thread, it made speech about 10 times faster than real time (a 6 s reply took about 0.6 s); chibi-yomi's reading was 16 % of that time. The default Supertonic voice on the same sentences and machine made it about 4 times faster than real time with 4 threads and 2.5 times with 1. That CPU is not a low-end one, and no low-end CPU has been measured. Nobody has listened to the output yet, so listen before streaming. It speaks Japanese only, and the two bundled voices (`yamato`, `mio`) are the only voices: there is no reference audio and no way to add a voice.
+
+Steps (`aivtuber-setup` does not write these yet):
+
+. Download three files into one directory, for example `local-assets/chibi/`, with no subdirectories. Each comes from a fixed revision (`hf` is the Hugging Face CLI; the same files can be downloaded in a browser):
++
+[source,sh]
+----
+hf download simulacra-inc/chibi-tts chibi-runtime/chibi-tts-int8.gguf --revision dbf18c4be44f3f77beb3187d861aacb60336462f --local-dir dl/tts
+hf download simulacra-inc/chibi-yomi chibi-runtime/chibi-yomi-int8.gguf words.tsv --revision d76d99c3c193db5bdd3086cb1723e80fb70749fd --local-dir dl/yomi
+# then put chibi-tts-int8.gguf, chibi-yomi-int8.gguf and words.tsv side by side in local-assets/chibi/
+----
++
+For int4, replace `int8` with `int4` in both file names.
++
+[cols="3,1,5",options="header"]
+|===
+|File |Bytes |SHA-256
+|`chibi-tts-int8.gguf` |5,050,656 |`38b778d93e4defa6567f4ecf976be129b7e39ae456b16996d4a2fe670a248b66`
+|`chibi-yomi-int8.gguf` |11,232,544 |`340682bf27f951d72f36e963c93589c1267a05eaee698f82f9c539dc345feebc`
+|`chibi-tts-int4.gguf` |3,100,096 |`1679d028b8a70e3fe5838b1b96be94ec3f97dd375dfd7122b038b9cdd1004fe2`
+|`chibi-yomi-int4.gguf` |6,764,960 |`a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873`
+|`words.tsv` (both) |193,974 |`81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e`
+|===
+. In the env file `aivtuber-setup` wrote, put `# ` in front of these five lines (the app refuses to start when chibi and the Supertonic sidecar are both selected; removing the `# ` again switches back):
++
+[source,sh]
+----
+# AIVTUBER_TTS_ENDPOINT=...
+# AIVTUBER_TTS_SIDECAR=...
+# AIVTUBER_TTS_SIDECAR_MODEL_DIR=...
+# AIVTUBER_TTS_SIDECAR_AMPLITUDE_VISEMES=...
+# AIVTUBER_TTS_SIDECAR_READY_TIMEOUT_MS=...
+----
++
+Then add these lines:
++
+[source,sh]
+----
+AIVTUBER_TTS_BACKEND=chibi
+AIVTUBER_CHIBI_MODEL_DIR=C:\path\to\local-assets\chibi
+# optional
+AIVTUBER_CHIBI_WEIGHTS=int8             # int8 (default) or int4
+AIVTUBER_CHIBI_VOICE=yamato             # yamato (default) or mio
+AIVTUBER_CHIBI_TIMEOUT_MS=12000         # total budget for one synthesis (default 12000)
+AIVTUBER_CHIBI_AMPLITUDE_VISEMES=true   # mouth movement from the audio envelope (default on)
+----
+. Start as usual. The start-up line `chibi: model=chibi-tts-int8-yamato ...` names the choice. The app never downloads these files. If one of the three is missing, has another size or another SHA-256, the app stops at start and names which one.
+
+Audio is 24 kHz mono, and the same text and voice give the same audio. One synthesis takes at most 500 characters. A reply past its deadline or one chibi cannot read (for example punctuation only) becomes the non-verbal reaction. Keep an "AI-generated voice" line where viewers see it; training-data notes are in `docs/supply-chain.adoc` section 12.
+
 === Optional: let her see the game (screen perception, issue #90)
 
 Off by default, and not for every machine. The "perception profile" runs one `llama-server` with a multimodal model (Qwen3-VL-4B-Instruct Q4_K_M and its projector) that serves both the Thinking replies and one short screen caption every 10 seconds. **It needs about 12 GB of VRAM** for the whole local stack (model, renderer, speech sidecars, desktop). On an 8 GB card the measurements (EXP-0004c) showed a run that fit and an identical run that spilled into system memory, with captions taking 12 s and speech getting slower; that card class stays on structured telemetry only. If you try it anyway, the app measures this for you: a latency probe at start and every minute suspends perception, and `aivtuberctl status` says why, instead of letting the stream stutter.
@@ -718,6 +774,7 @@ No model, voice file or avatar model is bundled or redistributed by this reposit
 |ReazonSpeech k2-v2 int8 (default STT) |Weights Apache-2.0 per the model card |*Provenance note:* trained on the ReazonSpeech corpus (Japanese TV broadcasts), which is gated; access to the corpus is conditional on using it solely for information analysis under Article 30-4 of the Japanese Copyright Act. That is a term of the dataset, not stated as a restriction on the released weights. This project does not redistribute the weights and records the provenance in `docs/supply-chain.adoc`; revisit if the publisher states a restriction.
 |NVIDIA parakeet-tdt_ctc-0.6b-ja int8 (optional STT, `AIVTUBER_SPEECH_STT_MODEL=parakeet-ja`) |CC-BY-4.0 |*Attribution required* if you select it: "Contains NVIDIA parakeet-tdt_ctc-0.6b-ja (NVIDIA, CC-BY-4.0, https://huggingface.co/nvidia/parakeet-tdt_ctc-0.6b-ja), converted to ONNX by the sherpa-onnx project (k2-fsa)." (Not fetched by `fetch-local-profile.mjs`; `node scripts/fetch-sherpa-onnx.mjs model parakeet-ja <dir>`.)
 |Supertonic 3 weights (TTS voice) |OpenRAIL-M (the sample code in the archive is MIT) |*Disclose that the voice is machine-generated.* One of the use restrictions is to publish AI-generated content without clearly disclosing it. Keep an "AI-generated voice" line where viewers see it (channel or stream description, or an overlay text); the runtime cannot show it for you and only prints a start-up notice. The other restrictions (no unlawful use, no harm to minors, no disinformation, no harassment or discrimination, no impersonation or deepfakes without consent, no fully automated legal/medical/law-enforcement decisions) pass on to you. The licensor claims no rights in the audio; you are accountable for it. Licence text (BigScience OpenRAIL-M) at the pinned revision `3cadd1ee6394adea1bd021217a0e650ede09a323`: https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE.
+|chibi-tts and chibi-yomi (optional, not shipped weights; `AIVTUBER_TTS_BACKEND=chibi`) |Weights Apache-2.0; the runtime parts compiled into the app are Apache-2.0 (chibi-runtime) |*Disclose that the voice is machine-generated.* chibi-tts is distilled from Irodori-TTS v4.1-Small; chibi-yomi was pretrained on Wikipedia text. See <<chibi-voice>> and `docs/supply-chain.adoc` section 12.
 |VOICEVOX ENGINE and voices (optional, not shipped; `AIVTUBER_TTS_BACKEND=voicevox`) |Engine LGPL-3.0 (or separate licence), run as a separate process; voices under the VOICEVOX terms plus per-character terms |No default character ships; you choose the speaker. *Show the credit line* (`VOICEVOX:<character name>`) and follow your character's own terms; see <<voicevox-terms>>. The startup log prints the credit line you configured.
 |Aivis Cloud API and AivisHub models (optional, not shipped; `AIVTUBER_TTS_BACKEND=aivis-cloud`) |Aivis Cloud API terms; each model under its own AivisHub licence |*Reply text is sent to the service.* No default voice ships; you choose the model, own its licence and credit line (`AIVTUBER_AIVIS_CREDIT`, printed at start) and pay for the credits used. See the Aivis Cloud section above.
 |Irodori-TTS-Server, the LUNA checkpoint, the codec and the text encoder (optional, operator-installed, not shipped; `AIVTUBER_TTS_BACKEND=irodori`) |Server, Irodori-TTS code, checkpoint, codec weights and text encoder MIT; DACVAE code Apache-2.0 |*Disclose that the voice is machine-generated.* The base model's card adds ethical restrictions (no impersonation without consent, no deepfakes or misleading synthetic speech, a generated voice may coincidentally resemble a real person). No credit line is required, and the only reference voice is the anchor the bridge synthesizes itself. Experimental: reading accuracy is lower than the default voice (EXP-0006).
