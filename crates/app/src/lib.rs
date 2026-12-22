@@ -1324,6 +1324,9 @@ where
     /// The performer's own recent turns for recall (#80 S1); `None` (default)
     /// composes nothing and a request is unchanged.
     recent_turns: Option<recent_turns::RecentTurns>,
+    /// The initiative chat took over whose playing phrase may still be heard
+    /// (#618): speech and the operator can still cut it.
+    initiative_tail: Option<String>,
     /// Logical sequence of minted initiative events.
     initiative_sequence: u64,
     /// The pending initiative's reply fell back to the idle gesture.
@@ -1431,6 +1434,7 @@ where
             initiative: None,
             session_log: None,
             recent_turns: None,
+            initiative_tail: None,
             initiative_sequence: 0,
             initiative_fell: false,
             initiative_refused_text: None,
@@ -3929,7 +3933,9 @@ where
     fn reply_availability(&self, now_ms: u64) -> ReplyAvailability {
         if self.security.is_muted() {
             ReplyAvailability::Busy(BusyCause::Muted)
-        } else if self.performer.scheduler().speech_lifecycle().metrics().live > 0 {
+        } else if self.performer.scheduler().speech_lifecycle().metrics().live > 0
+            && !self.only_initiative_tail_speaking()
+        {
             ReplyAvailability::Busy(BusyCause::Speaking)
         } else if self
             .generative

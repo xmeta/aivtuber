@@ -366,28 +366,333 @@ fn chat_arrival_cancels_a_generating_initiative_and_chat_is_not_held() {
     assert_eq!(rig.app.initiative_status().expect("status").fired, 1);
 }
 
-#[test]
-fn chat_arrival_stops_initiative_speech_that_is_already_playing() {
+/// Everything of the initiative that is queued or playing, with its end.
+fn initiative_live(app: &ProductionApp<FixedGenerateRoute>) -> Vec<(Status, u64)> {
+    app.performer()
+        .scheduler()
+        .items()
+        .iter()
+        .filter(|item| item.plan.event_id.starts_with(EVENT_ID_PREFIX))
+        .map(|item| (item.status, item.plan.end_at_ms()))
+        .collect()
+}
+
+/// A rig whose initiative line is playing at 45_100 (760 ms from 45_000).
+fn speaking_rig() -> Rig {
     let mut rig = rig();
     step(&mut rig, 45_000);
     rig.app.tick(45_100);
-    let before = initiative_items(&rig.app);
+    assert_eq!(initiative_live(&rig.app), vec![(Status::Playing, 45_760)]);
+    rig
+}
+
+fn stops(rig: &Rig) -> Vec<u32> {
+    rig.audio.stops.lock().expect("stops").clone()
+}
+
+/// The stop runs on its own thread with a short bound, so a loaded machine
+/// may record it just after the caller moved on.
+fn assert_audio_stopped(rig: &Rig) {
+    for _ in 0..5_000 {
+        if !stops(rig).is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the audio output was never stopped");
+}
+
+/// The chat reply was generated during the tail and starts when it ends.
+fn assert_reply_follows_the_tail(rig: &mut Rig, tail_end_ms: u64) {
+    wait_for_generation_completion(&mut rig.app, 45_300);
+    let reply = last_scheduled_plan(&rig.app);
+    assert!(!reply.event_id.starts_with(EVENT_ID_PREFIX), "{reply:?}");
+    assert_eq!(reply.start_at_ms, tail_end_ms);
+    assert_eq!(
+        initiative_live(&rig.app),
+        vec![(Status::Playing, tail_end_ms)]
+    );
+    rig.app.tick(tail_end_ms + 40);
     assert!(
-        before
-            .iter()
-            .any(|(status, _)| matches!(status, Status::Queued | Status::Playing)),
-        "{before:?}"
+        rig.app.performer().scheduler().history().any(|entry| {
+            entry.item.plan.event_id.starts_with(EVENT_ID_PREFIX)
+                && entry.item.status == Status::Completed
+                && entry.item.plan.end_at_ms() == tail_end_ms
+        }),
+        "the phrase being spoken ran to its end"
+    );
+    assert!(stops(rig).is_empty(), "{:?}", stops(rig));
+}
+
+#[test]
+fn chat_lets_the_initiative_line_being_spoken_finish_and_replies_after_it() {
+    let mut rig = speaking_rig();
+    chat_at(&mut rig.app, 1, 45_200);
+    let status = rig.app.initiative_status().expect("status");
+    assert_eq!((status.preempted_chat, status.pending), (1, false));
+    assert!(stops(&rig).is_empty());
+    assert_reply_follows_the_tail(&mut rig, 45_760);
+}
+
+#[test]
+fn chat_burst_mode_does_not_defer_the_reply_behind_the_initiative_tail() {
+    let mut rig = rig_built(
+        InitiativeThinking::default(),
+        InitiativeConfig::default(),
+        |app| {
+            app.with_chat_burst(ChatBurstConfig::default())
+                .expect("chat burst")
+        },
+    );
+    step(&mut rig, 45_000);
+    rig.app.tick(45_100);
+    chat_at(&mut rig.app, 1, 45_200);
+    let deferred = rig.app.chat_burst_metrics().expect("chat burst").deferred;
+    assert_eq!(
+        deferred.offered, 0,
+        "the reply must not wait in the deferred inbox"
+    );
+    assert_reply_follows_the_tail(&mut rig, 45_760);
+}
+
+#[test]
+fn chat_drops_the_initiative_phrases_not_yet_spoken() {
+    let thinking = InitiativeThinking {
+        script: vec![
+            "今日は配信に来てくれてありがとうございます。このあとはゲームを遊びながらお話しします。最後まで楽しんでいってくださいね。",
+        ],
+        ..InitiativeThinking::default()
+    };
+    let phrased = thinking.clone();
+    let mut rig = rig_built(thinking, InitiativeConfig::default(), move |app| {
+        app.with_generation(
+            generative_runtime(phrased, MockTts::default())
+                .with_phrase_mode(PhraseMode::Phrased(
+                    aivtuber_generative::PhraseConfig::default(),
+                ))
+                .expect("phrase mode"),
+        )
+    });
+    rig.app.service_initiative(45_000, 1);
+    for _ in 0..5_000 {
+        rig.app.tick(45_100);
+        if initiative_live(&rig.app).len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let live = initiative_live(&rig.app);
+    assert_eq!(
+        live.iter().map(|(status, _)| *status).collect::<Vec<_>>(),
+        vec![Status::Playing, Status::Queued]
     );
 
     chat_at(&mut rig.app, 1, 45_200);
-    assert!(
-        initiative_items(&rig.app)
-            .iter()
-            .all(|(status, _)| !matches!(status, Status::Queued | Status::Playing)),
-        "the initiative must not keep speaking over chat"
-    );
-    let status = rig.app.initiative_status().expect("status");
-    assert_eq!((status.preempted_chat, status.pending), (1, false));
+    // Phrase 0 was committed and started at 45_100.
+    assert_eq!(initiative_live(&rig.app), vec![(Status::Playing, 45_860)]);
+    assert_reply_follows_the_tail(&mut rig, 45_860);
+    rig.app.tick(60_000);
+    let spoken = rig
+        .audio
+        .commands
+        .lock()
+        .expect("audio")
+        .iter()
+        .filter(|command| command.event_id.starts_with(EVENT_ID_PREFIX))
+        .count();
+    assert_eq!(spoken, 1, "only the phrase that was playing is heard");
+}
+
+/// A line much longer than the deferred-reply lifetime (8 s).
+struct LongTts;
+
+impl TtsEngine for LongTts {
+    fn synthesize<'a>(&'a self, _request: &'a SpeechRequest) -> EngineFuture<'a, SpeechArtifact> {
+        Box::pin(async {
+            Ok(SpeechArtifact {
+                audio_ref: "audio://generated/long.opus".to_owned(),
+                duration_ms: 12_000,
+                viseme_ref: None,
+            })
+        })
+    }
+
+    fn identity(&self) -> TtsBackendIdentity {
+        MockTts::default().identity()
+    }
+}
+
+#[test]
+fn a_reply_queued_behind_a_long_tail_is_still_spoken() {
+    let thinking = InitiativeThinking::default();
+    let long = thinking.clone();
+    let mut rig = rig_built(thinking, InitiativeConfig::default(), move |app| {
+        app.with_generation(generative_runtime(long, LongTts))
+            .with_chat_burst(ChatBurstConfig::default())
+            .expect("chat burst")
+    });
+    step(&mut rig, 45_000);
+    rig.app.tick(45_100);
+    chat_at(&mut rig.app, 1, 45_200);
+    wait_for_generation_completion(&mut rig.app, 45_300);
+    for at_ms in (46_000..=58_000).step_by(500) {
+        rig.app.service_initiative(at_ms, at_ms);
+        rig.app.service_chat_burst(at_ms, at_ms);
+        rig.app.tick(at_ms);
+    }
+    let replies = rig
+        .audio
+        .commands
+        .lock()
+        .expect("audio")
+        .iter()
+        .filter(|command| !command.event_id.starts_with(EVENT_ID_PREFIX))
+        .map(|command| command.at_ms)
+        .collect::<Vec<_>>();
+    assert_eq!(replies, vec![57_000]);
+    assert!(stops(&rig).is_empty());
+}
+
+#[test]
+fn speech_after_a_tail_ended_on_its_own_stops_nothing() {
+    let mut rig = speaking_rig();
+    chat_at(&mut rig.app, 1, 45_200);
+    assert_reply_follows_the_tail(&mut rig, 45_760);
+    rig.app.service_initiative(46_000, 2);
+    rig.app
+        .note_content_arrival(aivtuber_domain::EventKind::SpeechInput, 46_100);
+    assert!(stops(&rig).is_empty());
+}
+
+/// After chat left the phrase playing, `cut` must still stop it at once.
+fn assert_cuts_the_tail(cut: impl FnOnce(&mut Rig)) {
+    let mut rig = speaking_rig();
+    chat_at(&mut rig.app, 1, 45_200);
+    assert_eq!(initiative_live(&rig.app).len(), 1);
+    cut(&mut rig);
+    assert!(initiative_live(&rig.app).is_empty());
+    assert_audio_stopped(&rig);
+}
+
+#[test]
+fn speech_and_the_operator_still_cut_the_initiative_tail_at_once() {
+    assert_cuts_the_tail(|rig| {
+        rig.app
+            .note_content_arrival(aivtuber_domain::EventKind::SpeechInput, 45_300);
+    });
+    for (capability, action) in [
+        (Capability::PerformerStop, "performer.stop"),
+        (Capability::PerformerMute, "performer.mute"),
+    ] {
+        assert_cuts_the_tail(|rig| {
+            rig.app
+                .handle_control_reporting(&operator(capability, action), 45_300)
+                .expect("operator");
+        });
+    }
+    assert_cuts_the_tail(|rig| {
+        let control = operator(Capability::InitiativeControl, "initiative.disable");
+        rig.app
+            .configure_initiative(control.authority(), "initiative.disable", 45_300)
+            .expect("disable");
+    });
+}
+
+#[test]
+fn speech_and_the_operator_cut_a_pending_initiative_that_is_playing() {
+    let mut rig = speaking_rig();
+    rig.app
+        .note_content_arrival(aivtuber_domain::EventKind::SpeechInput, 45_300);
+    assert!(initiative_live(&rig.app).is_empty());
+    assert_audio_stopped(&rig);
+
+    for (capability, action) in [
+        (Capability::PerformerStop, "performer.stop"),
+        (Capability::PerformerMute, "performer.mute"),
+    ] {
+        let mut rig = speaking_rig();
+        rig.app
+            .handle_control_reporting(&operator(capability, action), 45_300)
+            .expect("operator");
+        assert!(initiative_live(&rig.app).is_empty(), "{action}");
+        assert_audio_stopped(&rig);
+    }
+}
+
+#[test]
+fn voice_barge_in_and_a_taken_floor_cut_the_initiative_tail() {
+    for (barge_in, chat_first) in [(true, true), (false, true), (true, false)] {
+        let mut rig = rig_built(
+            InitiativeThinking::default(),
+            InitiativeConfig::default(),
+            |app| {
+                let app = with_voice_floor(app);
+                if barge_in {
+                    app.with_barge_in(BargeInConfig::default())
+                        .expect("barge-in")
+                } else {
+                    app
+                }
+            },
+        );
+        step(&mut rig, 45_000);
+        rig.app.tick(45_100);
+        if chat_first {
+            chat_at(&mut rig.app, 1, 45_150);
+        }
+        assert_eq!(initiative_live(&rig.app).len(), 1);
+        voice_starts(&mut rig, 45_150);
+        if barge_in {
+            rig.app.note_speech_feed_heartbeat(45_600);
+            rig.app
+                .service_barge_in(45_600)
+                .expect("a confirmed barge-in");
+        } else {
+            rig.app.service_initiative(45_200, 2);
+        }
+        assert!(initiative_live(&rig.app).is_empty(), "barge_in={barge_in}");
+        assert_audio_stopped(&rig);
+    }
+}
+
+fn with_voice_floor(app: ProductionApp<FixedGenerateRoute>) -> ProductionApp<FixedGenerateRoute> {
+    app.with_speech_observations(
+        aivtuber_runtime::SpeechObservationTracker::new(
+            aivtuber_runtime::SpeechObservationConfig::default(),
+            aivtuber_runtime::IngressPolicy::default(),
+        )
+        .expect("observation tracker"),
+    )
+    .with_speech_transcripts(
+        aivtuber_runtime::SpeechTranscriptTracker::new(
+            aivtuber_runtime::SpeechTranscriptConfig::default(),
+            aivtuber_runtime::IngressPolicy::default(),
+        )
+        .expect("transcript tracker"),
+    )
+    .with_speech_floor(aivtuber_domain::FloorConfig::default())
+    .expect("speech floor")
+}
+
+fn voice_starts(rig: &mut Rig, at_ms: u64) {
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": "0.1.0",
+        "provider_id": "vad",
+        "provider_version": "1",
+        "language": "ja",
+        "observations": [{
+            "kind": "speech_activity",
+            "speaker_id": "host",
+            "edge": "start",
+            "observed_at_ms": at_ms
+        }]
+    }))
+    .expect("vad json");
+    rig.app
+        .speech_observations_mut()
+        .expect("observations")
+        .ingest_bytes(&bytes, at_ms)
+        .expect("ingest vad");
 }
 
 #[test]
@@ -413,45 +718,11 @@ fn a_human_taking_the_floor_cancels_a_generating_initiative() {
         ..InitiativeThinking::default()
     };
     let mut rig = rig_with(thinking, InitiativeConfig::default());
-    rig.app = rig
-        .app
-        .with_speech_observations(
-            aivtuber_runtime::SpeechObservationTracker::new(
-                aivtuber_runtime::SpeechObservationConfig::default(),
-                aivtuber_runtime::IngressPolicy::default(),
-            )
-            .expect("observation tracker"),
-        )
-        .with_speech_transcripts(
-            aivtuber_runtime::SpeechTranscriptTracker::new(
-                aivtuber_runtime::SpeechTranscriptConfig::default(),
-                aivtuber_runtime::IngressPolicy::default(),
-            )
-            .expect("transcript tracker"),
-        )
-        .with_speech_floor(aivtuber_domain::FloorConfig::default())
-        .expect("speech floor");
+    rig.app = with_voice_floor(rig.app);
     rig.app.service_initiative(45_000, 1);
     gate.wait_until_entered();
 
-    let bytes = serde_json::to_vec(&serde_json::json!({
-        "schema_version": "0.1.0",
-        "provider_id": "vad",
-        "provider_version": "1",
-        "language": "ja",
-        "observations": [{
-            "kind": "speech_activity",
-            "speaker_id": "host",
-            "edge": "start",
-            "observed_at_ms": 45_500
-        }]
-    }))
-    .expect("vad json");
-    rig.app
-        .speech_observations_mut()
-        .expect("observations")
-        .ingest_bytes(&bytes, 45_500)
-        .expect("ingest vad");
+    voice_starts(&mut rig, 45_500);
     rig.app.service_initiative(45_600, 2);
     let status = rig.app.initiative_status().expect("status");
     assert_eq!((status.preempted_speech, status.pending), (1, false));

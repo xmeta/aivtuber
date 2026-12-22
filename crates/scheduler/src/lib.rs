@@ -1183,6 +1183,25 @@ impl Scheduler {
         stop
     }
 
+    /// [`Self::stop_speaking_for`] for work that has not started: what is
+    /// playing at `at_ms` finishes, the queued rest never starts (#618).
+    pub fn cancel_queued_speaking_for(&mut self, incoming: Priority, at_ms: u64) {
+        self.advance_to(at_ms);
+        let mut index = 0;
+        while index < self.items.len() {
+            let item = &self.items[index];
+            if item.status == Status::Queued
+                && item.plan.channels.contains(&BlendChannel::Audio)
+                && item.plan.interruptible
+                && incoming.rank() <= item.plan.priority.rank()
+            {
+                self.cancel_queued(index, at_ms, SpeechCancelReason::Preempted);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
     /// Finish every remaining reservation at deterministic logical time.
     pub fn complete_all(&mut self) {
         let end = self
