@@ -135,6 +135,7 @@ import {
   MAX_VOICE_INPUT_REASON_CHARS,
   voiceView,
   conversation,
+  conversationLog,
   voiceEntries,
   parseVoiceTurns,
   MAX_VOICE_TURNS,
@@ -200,7 +201,7 @@ describe("voice turns (#571)", () => {
     expect(entry).toMatchObject({ id: "evt-speech-1", text: "おはよう", voice: true, sentAt: 100, note: "返答を待っています…" });
     expect(repliesFor(s, entry.id)).toEqual(["おはようございます"]);
     // The voice reply is not listed again as an unrelated reply.
-    expect(otherReplies(s)).toEqual([{ seq: 6, text: "other" }]);
+    expect(otherReplies(s)).toEqual([{ seq: 6, event_id: "stdin-1", text: "other" }]);
     expect(bubbleMeta("voice", 0).label).toContain("🎤");
   });
 
@@ -228,6 +229,49 @@ describe("voice turns (#571)", () => {
     const flood = parseVoiceTurns(Array.from({ length: 100 }, (_, i) => turn(i, null, "t")));
     expect(flood).toHaveLength(MAX_VOICE_TURNS);
     expect(parseVoiceTurns([turn(1, null, "あ".repeat(900))])[0].text.length).toBe(401);
+  });
+});
+
+describe("one conversation log (#622)", () => {
+  const reply = (seq: number, event_id: string, text: string) => ({ seq, event_id, text });
+  const line = (id: string, text: string, sentAt: number, voice = false) => ({ id, text, sentAt, note: "", voice });
+  const texts = (items: ReturnType<typeof conversationLog>) => items.map((i) => (i.kind === "line" ? i.entry.text : i.text));
+
+  test("other replies sit among typed and voice lines by first-seen time, labelled from the id", () => {
+    const seen = new Map<string, number>();
+    const at = (now: number) => (id: string) => firstSeen(seen, id, now);
+    const lines = [line("panel-chat-1", "typed", 10), line("evt-speech-1", "voice", 30, true)];
+    const first = state({ replies: [reply(1, "initiative-000001", "self")] })!;
+    expect(texts(conversationLog(first, lines.slice(0, 1), at(20)))).toEqual(["typed", "self"]);
+
+    const later = state({
+      voice_turns: [{ seq: 1, event_id: "evt-speech-1", text: "voice", status: "heard" }],
+      replies: [reply(1, "initiative-000001", "self"), reply(2, "panel-chat-1", "to typed"), reply(3, "evt-speech-1", "to voice"), reply(4, "twitch-abc", "chat")],
+    })!;
+    const items = conversationLog(later, lines, at(40));
+    expect(texts(items)).toEqual(["typed", "self", "voice", "chat"]);
+    expect(items.flatMap((i) => (i.kind === "line" ? i.replies.map((r) => r.text) : []))).toEqual(["to typed", "to voice"]);
+    expect(items.flatMap((i) => (i.kind === "reply" ? [i.speaker] : []))).toEqual(["initiative", "other"]);
+    expect(conversationLog(later, lines, at(99))).toEqual(items);
+    expect(bubbleMeta("initiative", 0).label).not.toBe(bubbleMeta("other", 0).label);
+  });
+
+  test("a phrase joining a reply (new seq) does not move it", () => {
+    const seen = new Map<string, number>();
+    const at = (now: number) => (id: string) => firstSeen(seen, id, now);
+    const lines = [line("panel-chat-1", "typed", 20)];
+    conversationLog(state({ replies: [reply(1, "initiative-000001", "a")] })!, [], at(10));
+    const items = conversationLog(state({ replies: [reply(2, "initiative-000001", "ab")] })!, lines, at(30));
+    expect(texts(items)).toEqual(["ab", "typed"]);
+    expect(items[0].at).toBe(10);
+  });
+
+  test("the merged log is bounded and works without a state", () => {
+    const lines = Array.from({ length: MAX_CHAT_LOG }, (_, i) => line(`panel-chat-${i}`, String(i), i));
+    const items = conversationLog(state({ replies: [reply(1, "initiative-000001", "new")] })!, lines, () => 1000);
+    expect(items).toHaveLength(MAX_CHAT_LOG);
+    expect(texts(items).at(-1)).toBe("new");
+    expect(conversationLog(null, lines.slice(0, 1), () => 0)).toHaveLength(1);
   });
 });
 
@@ -286,7 +330,7 @@ describe("chat", () => {
     expect(repliesFor(s, "panel-chat-1")).toEqual(["こんにちは"]);
     expect(repliesFor(s, "panel-chat-7")).toEqual([]);
     expect(repliesFor(s, null)).toEqual([]);
-    expect(otherReplies(s)).toEqual([{ seq: 2, text: "stdin reply" }]);
+    expect(otherReplies(s)).toEqual([{ seq: 2, event_id: "evt-9", text: "stdin reply" }]);
   });
 
   test("the log is bounded", () => {

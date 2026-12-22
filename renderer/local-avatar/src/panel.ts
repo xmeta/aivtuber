@@ -78,14 +78,14 @@ import {
   voiceInputView,
   METER_SEGMENTS,
   type VoiceMeterView,
-  otherReplies,
   parseSearchPage,
   parseState,
   pushChat,
   conversation,
+  conversationLog,
+  type Speaker,
   voiceEntries,
   chatEndNote,
-  replyRecordsFor,
   firstSeen,
   bubbleMeta,
   repliesFor,
@@ -112,7 +112,7 @@ history.replaceState(null, "", location.pathname);
 
 let state: PanelState | null = null;
 let chat: ChatEntry[] = [];
-const replySeen = new Map<number, number>();
+const replySeen = new Map<string, number>();
 /** When this page first saw each microphone turn (#571); display only, bounded like `replySeen`. */
 const voiceSeen = new Map<number, number>();
 let connection: ConnectionKind = { kind: "connecting" };
@@ -223,10 +223,10 @@ function render(): void {
 
   const log = $("chat-log");
   log.replaceChildren();
-  const meta = (who: "operator" | "voice" | "ai", ms: number): HTMLElement => {
+  const meta = (who: Speaker, ms: number): HTMLElement => {
     const m = bubbleMeta(who, ms);
     const el = document.createElement("div");
-    el.className = `meta ${who === "ai" ? "reply" : "mine"}`;
+    el.className = `meta ${who === "operator" || who === "voice" ? "mine" : "reply"}`;
     const label = document.createElement("span");
     label.textContent = m.label;
     const time = document.createElement("time");
@@ -234,36 +234,34 @@ function render(): void {
     el.append(label, time);
     return el;
   };
-  const voice = voiceEntries(state, (seq) => firstSeen(voiceSeen, seq, Date.now()));
-  for (const entry of conversation(chat, voice)) {
+  const now = Date.now();
+  const voice = voiceEntries(state, (seq) => firstSeen(voiceSeen, seq, now));
+  const reply = (who: Speaker, at: number, text: string): void => {
+    log.append(meta(who, at));
+    const bubble = document.createElement("div");
+    bubble.className = "bubble reply";
+    bubble.textContent = text;
+    log.append(bubble);
+  };
+  for (const item of conversationLog(state, conversation(chat, voice), (id) => firstSeen(replySeen, id, now))) {
+    if (item.kind === "reply") {
+      reply(item.speaker, item.at, item.text);
+      continue;
+    }
+    const { entry, replies } = item;
     log.append(meta(entry.voice ? "voice" : "operator", entry.sentAt));
     const mine = document.createElement("div");
     mine.className = "bubble mine";
     mine.textContent = entry.text;
     log.append(mine);
-    const replies = replyRecordsFor(state, entry.id);
     if (replies.length === 0) {
       const note = document.createElement("div");
       note.className = "note";
       note.textContent = chatEndNote(state, entry.id) ?? entry.note;
       log.append(note);
     }
-    for (const { seq, text } of replies) {
-      log.append(meta("ai", firstSeen(replySeen, seq, Date.now())));
-      const bubble = document.createElement("div");
-      bubble.className = "bubble reply";
-      bubble.textContent = text;
-      log.append(bubble);
-    }
+    for (const r of replies) reply("ai", r.at, r.text);
   }
-  const others = $("other-replies");
-  others.replaceChildren();
-  for (const r of otherReplies(state)) {
-    const li = document.createElement("li");
-    li.textContent = r.text;
-    others.append(li);
-  }
-  $("other-wrap").hidden = others.childElementCount === 0;
 }
 
 /** Voice input (#400): hidden unless the app composed live switching. Every

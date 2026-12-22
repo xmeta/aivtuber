@@ -471,12 +471,12 @@ export function replyRecordsFor(state: PanelState | null, id: string | null): { 
 /** Reply first-seen times kept in the page; bounded like the chat log. */
 export const MAX_SEEN_REPLIES = 200;
 
-/** When this page first saw reply `seq` (stable across re-renders/polls). Display only. */
-export function firstSeen(seen: Map<number, number>, seq: number, now: number): number {
-  const known = seen.get(seq);
+/** When this page first saw `key` (stable across re-renders/polls). Display only. */
+export function firstSeen<K>(seen: Map<K, number>, key: K, now: number): number {
+  const known = seen.get(key);
   if (known !== undefined) return known;
-  seen.set(seq, now);
-  if (seen.size > MAX_SEEN_REPLIES) seen.delete(seen.keys().next().value as number);
+  seen.set(key, now);
+  if (seen.size > MAX_SEEN_REPLIES) seen.delete(seen.keys().next().value as K);
   return now;
 }
 
@@ -487,15 +487,59 @@ export function formatClock(ms: number): string {
 }
 
 /** Speaker label and time shown above a bubble. */
-export function bubbleMeta(who: "operator" | "voice" | "ai", ms: number): { label: string; time: string } {
-  return { label: who === "operator" ? "オペレーター" : who === "voice" ? "🎤 音声入力" : "AI", time: formatClock(ms) };
+export function bubbleMeta(who: Speaker, ms: number): { label: string; time: string } {
+  return { label: SPEAKER_LABEL[who], time: formatClock(ms) };
+}
+
+export type Speaker = "operator" | "voice" | "ai" | "initiative" | "other";
+
+const SPEAKER_LABEL: Record<Speaker, string> = {
+  operator: "オペレーター",
+  voice: "🎤 音声入力",
+  ai: "AI",
+  initiative: "AI(自分から)",
+  other: "AI(ほかの入力への返答)",
+};
+
+/** Mirrors `EVENT_ID_PREFIX` in crates/app/src/initiative.rs. */
+const INITIATIVE_ID_PREFIX = "initiative-";
+
+/** One block of the log: a line with the replies to it, or a reply to nothing shown here. */
+export type LogItem =
+  | { kind: "line"; at: number; entry: ChatEntry; replies: { text: string; at: number }[] }
+  | { kind: "reply"; at: number; speaker: "initiative" | "other"; text: string };
+
+/**
+ * The one conversation log (#622): the lines of `conversation` with the other
+ * replies placed among them by time. `replyTime` is asked for every reply in
+ * the state, so a reply keeps its time when its line later ages out. On equal
+ * times lines come first and replies keep the host's order.
+ */
+export function conversationLog(
+  state: PanelState | null,
+  lines: ChatEntry[],
+  replyTime: (eventId: string) => number,
+): LogItem[] {
+  const times = new Map((state?.replies ?? []).map((r) => [r.seq, replyTime(r.event_id)]));
+  const items: LogItem[] = lines.map((entry) => ({
+    kind: "line",
+    at: entry.sentAt,
+    entry,
+    replies: replyRecordsFor(state, entry.id).map(({ seq, text }) => ({ text, at: times.get(seq)! })),
+  }));
+  for (const { seq, event_id, text } of otherReplies(state)) {
+    const speaker = event_id.startsWith(INITIATIVE_ID_PREFIX) ? "initiative" : "other";
+    items.push({ kind: "reply", at: times.get(seq)!, speaker, text });
+  }
+  items.sort((a, b) => a.at - b.at);
+  return items.length > MAX_CHAT_LOG ? items.slice(items.length - MAX_CHAT_LOG) : items;
 }
 
 /** Replies that answer something other than a panel line (stdin, speech...). */
-export function otherReplies(state: PanelState | null): { seq: number; text: string }[] {
+export function otherReplies(state: PanelState | null): { seq: number; event_id: string; text: string }[] {
   if (state === null) return [];
   const voiceIds = new Set((state.voice_turns ?? []).map((t) => t.event_id));
-  return state.replies.filter((r) => !r.event_id.startsWith("panel-chat-") && !voiceIds.has(r.event_id)).map(({ seq, text }) => ({ seq, text }));
+  return state.replies.filter((r) => !r.event_id.startsWith("panel-chat-") && !voiceIds.has(r.event_id));
 }
 
 /** Text to send, or an explanation of why it cannot be sent. */
