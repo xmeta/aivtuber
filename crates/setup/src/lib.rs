@@ -27,3 +27,4 @@ pub mod start;
 #[cfg(test)]
 mod test_dir;
 pub mod vcruntime;
+pub mod voice;
