@@ -610,7 +610,18 @@ For int4, replace `int8` with `int4` in both file names.
 |`chibi-yomi-int4.gguf` |6,764,960 |`a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873`
 |`words.tsv` (both) |193,974 |`81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e`
 |===
-. In the env file, comment out the `AIVTUBER_TTS_ENDPOINT` and `AIVTUBER_TTS_SIDECAR*` lines and add:
+. In the env file `aivtuber-setup` wrote, put `# ` in front of these five lines (the app refuses to start when chibi and the Supertonic sidecar are both selected; removing the `# ` again switches back):
++
+[source,sh]
+----
+# AIVTUBER_TTS_ENDPOINT=...
+# AIVTUBER_TTS_SIDECAR=...
+# AIVTUBER_TTS_SIDECAR_MODEL_DIR=...
+# AIVTUBER_TTS_SIDECAR_AMPLITUDE_VISEMES=...
+# AIVTUBER_TTS_SIDECAR_READY_TIMEOUT_MS=...
+----
++
+Then add these lines:
 +
 [source,sh]
 ----

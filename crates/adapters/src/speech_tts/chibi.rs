@@ -290,6 +290,7 @@ impl Synthesizer for ChibiSynthesizer {
 mod tests {
     use super::*;
     use crate::speech_tts::VoiceConfig;
+    use crate::speech_tts::server::{DEFAULT_PATH, ServerConfig, TtsServer};
     use std::time::Duration;
 
     /// SHA-256 of the bytes `abc`.
@@ -431,6 +432,62 @@ mod tests {
             ok.synthesize("やあ", &settings, Instant::now()),
             Err(SynthError::DeadlineExceeded)
         );
+    }
+
+    /// Panics or overruns when the text asks for it.
+    struct Moody;
+
+    impl ChibiSpeaker for Moody {
+        fn speak(&self, text: &str, _: Instant) -> Result<Vec<f32>, SynthesizeError> {
+            assert!(!text.starts_with("panic"), "a kernel panic");
+            if text.starts_with("slow") {
+                std::thread::sleep(Duration::from_millis(1_500));
+            }
+            Ok(vec![0.5; 2_400])
+        }
+        fn sample_rate(&self) -> u32 {
+            24_000
+        }
+    }
+
+    #[test]
+    fn the_bridge_survives_a_panic_and_an_overrun_without_queueing() {
+        use std::io::{Read, Write};
+        let root = temp_dir("server");
+        let synth = ChibiSynthesizer::with_speaker(
+            &config(Path::new("unused"), CHIBI_INT8, "mio"),
+            Arc::new(Moody),
+        );
+        let mut server = ServerConfig::new("127.0.0.1:0".parse().unwrap(), &root);
+        server.synth_deadline = Duration::from_millis(400);
+        let server = TtsServer::bind(server, Arc::new(synth)).unwrap();
+        let addr = server.local_addr();
+        let handle = server.spawn();
+        let post = |text: &str| {
+            let body = format!(
+                r#"{{"text":"{text}","style":null,"voice_model":"v","viseme_mapping":"m"}}"#
+            );
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            write!(
+                stream,
+                "POST {DEFAULT_PATH} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply[9..12].to_owned()
+        };
+        assert_eq!(post("panic"), "500");
+        assert_eq!(post("after the panic"), "200");
+        // The overrun is answered at the deadline; until its thread ends,
+        // the next request is refused at once rather than queued.
+        assert_ne!(post("slow"), "200");
+        assert_eq!(post("while still busy"), "503");
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(post("afterwards"), "200");
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
