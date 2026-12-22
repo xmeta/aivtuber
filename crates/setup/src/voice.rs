@@ -355,9 +355,10 @@ mod tests {
     #[test]
     fn a_relative_path_entry_resolves_to_an_absolute_program() {
         let cwd = std::env::current_dir().unwrap();
-        let dir = crate::test_dir::TestDir::create(
-            cwd.join(format!("aivtuber-voice-relative-path-{}", std::process::id())),
-        );
+        let dir = crate::test_dir::TestDir::create(cwd.join(format!(
+            "aivtuber-voice-relative-path-{}",
+            std::process::id()
+        )));
         let name = crate::local::exe("speech");
         std::fs::write(dir.join(&name), b"x").unwrap();
         let relative = dir.strip_prefix(&cwd).expect("test dir under current dir");
