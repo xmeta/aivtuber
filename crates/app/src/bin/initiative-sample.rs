@@ -130,8 +130,9 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         };
         let event = mint_event(&event_id, kind, now_ms, i as u64 + 1);
         let recent: Vec<String> = director.recent_texts().map(str::to_owned).collect();
+        let openers: Vec<String> = director.recent_openers().map(str::to_owned).collect();
         let topic_text = topic.as_ref().map(|pick| pick.text.as_str());
-        let mut request = build_request(&event, kind, topic_text, &recent)?;
+        let mut request = build_request(&event, kind, topic_text, &recent, &openers)?;
         if let Some(persona) = &persona {
             request
                 .curated_context

@@ -427,8 +427,14 @@ where
             .as_ref()
             .map(|director| director.recent_texts().map(str::to_owned).collect())
             .unwrap_or_default();
+        let openers: Vec<String> = self
+            .initiative
+            .as_ref()
+            .map(|director| director.recent_openers().map(str::to_owned).collect())
+            .unwrap_or_default();
         let topic_text = topic.as_ref().map(|pick| pick.text.as_str());
-        let Ok(thinking) = initiative::build_request(&event, kind, topic_text, &recent) else {
+        let Ok(thinking) = initiative::build_request(&event, kind, topic_text, &recent, &openers)
+        else {
             self.initiative_unavailable(at_ms);
             return;
         };
