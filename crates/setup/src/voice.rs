@@ -111,12 +111,23 @@ pub fn find_programs(
     if let Some(on_path) = crate::prereq::find_on_path("speech", path_var) {
         // `PATHEXT` spells the suffix `.EXE`; the env file gets the real name.
         let plain = on_path.with_file_name(crate::local::exe("speech"));
-        found.push(if is_file(&plain) { plain } else { on_path });
+        let selected = if is_file(&plain) { plain } else { on_path };
+        // PATH can contain relative directories (including "."). Record an
+        // absolute path so `start` works from a different working directory.
+        // If the current directory is unavailable, skip this candidate.
+        if let Ok(absolute) = std::path::absolute(selected) {
+            found.push(absolute);
+        }
     }
     if let Some(dir) = install_dir {
         let candidate = dir.join(crate::local::exe("speech"));
         if is_file(&candidate) && !found.contains(&candidate) {
-            found.push(candidate);
+            // The installer directory can also be relative (e.g. in tests).
+            if let Ok(absolute) = std::path::absolute(candidate) {
+                if !found.contains(&absolute) {
+                    found.push(absolute);
+                }
+            }
         }
     }
     found
@@ -321,7 +332,7 @@ mod tests {
         let dir = PathBuf::from("inst");
         let expected = dir.join(crate::local::exe("speech"));
         let found = find_programs(Some(empty.clone()), Some(dir.clone()), &|p| p == expected);
-        assert_eq!(found, vec![expected]);
+        assert_eq!(found, vec![std::path::absolute(&expected).unwrap()]);
         assert!(find_programs(Some(empty.clone()), Some(dir), &|_| false).is_empty());
         assert!(find_programs(Some(empty), None, &|_| true).is_empty());
 
@@ -334,7 +345,25 @@ mod tests {
             p.is_file() || p == Path::new("inst").join(&name)
         });
         assert_eq!(found.len(), 2);
-        assert_eq!(found[1], Path::new("inst").join(&name));
+        assert_eq!(
+            found[1],
+            std::path::absolute(Path::new("inst").join(&name)).unwrap()
+        );
+        assert!(found.iter().all(|path| path.is_absolute()));
+    }
+
+    #[test]
+    fn a_relative_path_entry_resolves_to_an_absolute_program() {
+        let dir = crate::test_dir::TestDir::named("aivtuber-voice-relative-path");
+        let cwd = std::env::current_dir().unwrap();
+        let name = crate::local::exe("speech");
+        std::fs::write(dir.join(&name), b"x").unwrap();
+        let relative = dir.strip_prefix(&cwd).expect("test dir under current dir");
+        let path_var = std::env::join_paths([relative]).unwrap();
+        let found = find_programs(Some(path_var), None, &|path| path.is_file());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].is_absolute());
+        assert_eq!(found[0], std::path::absolute(dir.join(name)).unwrap());
     }
 
     #[test]
