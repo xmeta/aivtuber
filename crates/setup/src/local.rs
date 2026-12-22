@@ -62,8 +62,10 @@ pub struct LocalOptions {
     /// `aivtuber-setup hybrid` (#366): the Thinking role is OpenRouter, so no
     /// llama.cpp and no model are fetched and the env file is the hybrid one.
     pub hybrid: Option<HybridSetup>,
-    /// `--voice`: the bundled Supertonic voice (default) or speech.cpp.
+    /// `--voice`: the bundled Supertonic voice (default), speech.cpp or chibi.
     pub voice: VoiceChoice,
+    /// `--chibi-reader mecari` (with `--voice chibi` only).
+    pub chibi_mecari: bool,
     /// What `speech devices` showed. Probed only for `--voice speech-cpp`;
     /// [`Probe::Missing`] otherwise.
     pub speech: Probe,
@@ -402,16 +404,29 @@ pub fn run<W: Write>(
         .into_iter()
         .filter(|w| hybrid.is_none() || !w.starts_with("no Vulkan loader"))
         .collect();
-    // The voice (#601): speech.cpp only when asked for and installed; the
-    // Supertonic files below are fetched either way (they make the starter
-    // audio and are the voice to switch back to).
-    let (tts_voice, voice_warning) = voice::resolve(opts.voice, &opts.speech);
+    // The voice (#601, #615): speech.cpp only when asked for and installed,
+    // chibi when asked for; the Supertonic files below are fetched either way
+    // (they make the starter audio and are the voice to switch back to).
+    let chibi_dir = opts.assets.join("chibi");
+    let (tts_voice, voice_warning) = if opts.voice == VoiceChoice::Chibi {
+        let voice = TtsVoice::Chibi {
+            model_dir: chibi_dir.clone(),
+            mecari: opts.chibi_mecari,
+        };
+        (voice, None)
+    } else {
+        voice::resolve(opts.voice, &opts.speech)
+    };
     match &tts_voice {
         TtsVoice::Supertonic => ctx.say("  ok        voice: Supertonic (bundled)"),
         TtsVoice::SpeechCpp(s) => ctx.say(format!(
             "  ok        voice: Irodori-TTS through speech.cpp at {} (device {})",
             s.program.display(),
             s.device.as_deref().unwrap_or("chosen by the worker")
+        )),
+        TtsVoice::Chibi { mecari, .. } => ctx.say(format!(
+            "  ok        voice: chibi-tts on the CPU, read by {} (the starter audio stays Supertonic)",
+            if *mecari { "Mecari" } else { "chibi-yomi" }
         )),
     }
     summary.warnings.extend(voice_warning);
@@ -610,6 +625,25 @@ pub fn run<W: Write>(
         }
     }
 
+    // chibi-tts (--voice chibi), individual files; part of the `tts` step.
+    if !skip("tts")
+        && let TtsVoice::Chibi { mecari, .. } = &tts_voice
+    {
+        let name = if *mecari {
+            "chibi-tts-int8-mecari"
+        } else {
+            "chibi-tts-int8"
+        };
+        let chibi = manifest
+            .models
+            .get(name)
+            .ok_or_else(|| format!("manifest has no {name} model"))?;
+        for f in &chibi.files {
+            let url = f.url.as_deref().ok_or("chibi file without a URL")?;
+            ctx.ensure_file(&f.file, url, &chibi_dir.join(&f.file), &f.sha256, f.size)?;
+        }
+    }
+
     // Sample avatar
     let page_dir = root.join("renderer").join("local-avatar").join("dist");
     if !skip("avatar") {
@@ -756,8 +790,13 @@ pub fn run<W: Write>(
                     "  kept      {} (it already exists; --force writes a new one with new secrets)",
                     opts.env_file.display()
                 ));
-                if tts_voice != TtsVoice::Supertonic {
-                    ctx.say("  NOTE      the kept env file keeps its voice: add the speech.cpp lines by hand as docs/local-profile-quickstart.adoc (speech.cpp section) shows, or run again with --force, which writes new secrets and drops your own edits");
+                let section = match &tts_voice {
+                    TtsVoice::Supertonic => None,
+                    TtsVoice::SpeechCpp(_) => Some("speech.cpp"),
+                    TtsVoice::Chibi { .. } => Some("chibi-tts"),
+                };
+                if let Some(name) = section {
+                    ctx.say(format!("  NOTE      the kept env file keeps its voice: add the {name} lines by hand as docs/local-profile-quickstart.adoc ({name} section) shows, or run again with --force, which writes new secrets and drops your own edits"));
                 }
             }
         }
@@ -794,6 +833,13 @@ pub fn run<W: Write>(
             .collect();
     }
     covered.extend(extra_ready.iter().map(String::as_str));
+    if let TtsVoice::Chibi { mecari, .. } = &tts_voice {
+        covered.push(if *mecari {
+            "voice:chibi-mecari"
+        } else {
+            "voice:chibi-yomi"
+        });
+    }
     for d in manifest.disclosures_for(&covered) {
         ctx.say(format!(
             "  * {} [{}]\n    {}",

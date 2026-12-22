@@ -316,7 +316,7 @@ No new external package enters a lock file: `aivtuber-chibi` depends on `icu_nor
 
 === Models: pins, provenance, no redistribution
 
-The operator downloads the files; nothing is fetched at build or run time and nothing is redistributed. Sizes and digests are in `crates/adapters/src/speech_tts/chibi.rs` (they match upstream's `js/catalog.mjs`) and in the quickstart.
+The operator downloads the files, by hand or with `aivtuber-setup --voice chibi` (#615, int8 only); nothing is fetched at build or run time and nothing is redistributed. Sizes and digests are in `crates/adapters/src/speech_tts/chibi.rs` (they match upstream's `js/catalog.mjs`), in the quickstart and, for what setup downloads, in `packaging/local-profile-pins.json` (a unit test keeps them equal to the adapter's).
 
 [cols="2,3,4",options="header"]
 |===

@@ -380,6 +380,11 @@ impl Prompter for TerminalPrompter {
                 "Supertonic (標準 / bundled)",
                 "追加のインストール不要",
             )
+            .item(
+                VoiceChoice::Chibi,
+                "chibi-tts (CPU、軽量 / light)",
+                "非力な CPU 向け。約 16 MB を追加で取得",
+            )
             .interact(),
         )
     }
