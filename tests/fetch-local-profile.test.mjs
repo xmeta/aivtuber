@@ -67,7 +67,7 @@ describe("packaging/local-profile-pins.json (the one pin manifest)", () => {
     // The Rust tests (crates/setup manifest tests, adapters pins tests) assert
     // digest and size equality; this reads the Rust sources as text for the
     // same digest and file name, so a bun-only run catches drift too.
-    const rs = read("crates/adapters/src/speech_stt/pins.rs") + read("crates/adapters/src/speech_tts/pins.rs");
+    const rs = read("crates/adapters/src/speech_stt/pins.rs") + read("crates/adapters/src/speech_tts/pins.rs") + read("crates/adapters/src/speech_tts/chibi.rs");
     for (const m of Object.values(manifest.models)) {
       for (const f of m.files) {
         expect(rs).toContain(f.sha256);

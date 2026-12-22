@@ -5,7 +5,8 @@
 //! The guide decides nothing about provisioning. It only maps answers to a
 //! [`Profile`]; the caller runs the existing subcommand with its existing
 //! defaults, so explicit commands, `--help` and non-terminal use are untouched.
-//! The one option it adds is `--voice`: speech.cpp's Irodori-TTS voice is
+//! The one option it adds is `--voice`: speech.cpp's Irodori-TTS voice (and,
+//! in the same prompt, chibi-tts) is
 //! offered (and recommended) only when speech.cpp is installed and lists a GPU.
 //! All terminal I/O sits behind [`Prompter`], so the decisions (selection,
 //! refusal, cancellation) are tested without a terminal. The real prompter
@@ -379,6 +380,11 @@ impl Prompter for TerminalPrompter {
                 VoiceChoice::Supertonic,
                 "Supertonic (標準 / bundled)",
                 "追加のインストール不要",
+            )
+            .item(
+                VoiceChoice::Chibi,
+                "chibi-tts (CPU、軽量 / light)",
+                "非力な CPU 向け。約 16 MB を追加で取得",
             )
             .interact(),
         )

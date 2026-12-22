@@ -299,12 +299,15 @@ mod tests {
     #[test]
     fn the_manifest_model_pins_equal_the_sidecar_pins() {
         use aivtuber_adapters::speech_stt::pins::{K2V2_INT8, PARAKEET_JA_INT8};
+        use aivtuber_adapters::speech_tts::chibi::{CHIBI_INT8, CHIBI_INT8_MECARI};
         use aivtuber_adapters::speech_tts::pins::SUPERTONIC_3_INT8;
         let m = Manifest::embedded();
         for (name, pin) in [
             ("supertonic-3-int8", SUPERTONIC_3_INT8),
             ("k2v2-int8", K2V2_INT8),
             ("parakeet-ja", PARAKEET_JA_INT8),
+            ("chibi-tts-int8", CHIBI_INT8),
+            ("chibi-tts-int8-mecari", CHIBI_INT8_MECARI),
         ] {
             let model = &m.models[name];
             assert_eq!(model.files.len(), pin.files.len(), "{name}");
@@ -317,6 +320,44 @@ mod tests {
                 assert_eq!(entry.sha256, file.sha256, "{}", file.file_name);
                 assert_eq!(entry.size, file.size, "{}", file.file_name);
             }
+        }
+    }
+
+    /// chibi (#615): every URL is the adapter's revision of the file's own
+    /// repository, and the printed duty is the adapter's start notice.
+    #[test]
+    fn the_chibi_urls_and_notices_come_from_the_adapter() {
+        use aivtuber_adapters::speech_tts::chibi::{
+            CHIBI_TTS_REVISION, CHIBI_YOMI_REVISION, MECARI_LICENCE_NOTICE, MECARI_REVISION,
+            VOICE_LICENCE_NOTICE,
+        };
+        let m = Manifest::embedded();
+        for name in ["chibi-tts-int8", "chibi-tts-int8-mecari"] {
+            for f in &m.models[name].files {
+                let (repo, revision) = if f.file.starts_with("chibi-tts") {
+                    ("chibi-tts", CHIBI_TTS_REVISION)
+                } else if f.file.starts_with("mecari") {
+                    ("mecari-web", MECARI_REVISION)
+                } else {
+                    ("chibi-yomi", CHIBI_YOMI_REVISION)
+                };
+                let url = f.url.as_deref().unwrap();
+                let prefix =
+                    format!("https://huggingface.co/simulacra-inc/{repo}/resolve/{revision}/");
+                assert!(url.starts_with(&prefix) && url.ends_with(&f.file), "{url}");
+            }
+        }
+        for (tag, notice) in [
+            ("voice:chibi-yomi", VOICE_LICENCE_NOTICE),
+            ("voice:chibi-mecari", MECARI_LICENCE_NOTICE),
+        ] {
+            let duties: Vec<_> = m
+                .disclosures
+                .iter()
+                .filter(|d| d.applies_to.iter().any(|a| a == tag))
+                .map(|d| d.duty.as_str())
+                .collect();
+            assert_eq!(duties, [notice], "{tag}");
         }
     }
 

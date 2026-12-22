@@ -4,11 +4,12 @@
 //!                        [--skip llama,llm,vad,stt,tts,avatar,audio]
 //!                        [--root DIR] [--assets DIR] [--env-file FILE] [--llama-port N]
 //!                        [--profile default|perception] [--llm-endpoint URL]
-//!                        [--with-model ID]... [--voice supertonic|speech-cpp]
-//!                        [--from-target CARGO_TARGET_DIR]
+//!                        [--with-model ID]... [--voice supertonic|speech-cpp|chibi]
+//!                        [--chibi-reader yomi|mecari] [--from-target CARGO_TARGET_DIR]
 //!   aivtuber-setup hybrid [--model ID]... [--check-key] [--dry-run] [--offline] [--force]
 //!                         [--skip steps] [--root DIR] [--assets DIR] [--env-file FILE]
-//!                         [--from-target CARGO_TARGET_DIR] [--voice supertonic|speech-cpp]
+//!                         [--from-target CARGO_TARGET_DIR] [--voice supertonic|speech-cpp|chibi]
+//!                         [--chibi-reader yomi|mecari]
 //!                         (the OpenRouter key is read from OPENROUTER_API_KEY or a masked prompt)
 //!   aivtuber-setup start [--env-file FILE] [--dry-run] [--verbose] [--voice-input on|off] [--open]
 //!   aivtuber-setup          (no arguments, all of stdin/stdout/stderr on a terminal: a guide
@@ -90,11 +91,16 @@ struct HybridArgs {
     /// Developers: run from a source checkout; see `local --from-target`.
     #[arg(long)]
     from_target: Option<PathBuf>,
-    /// The voice: supertonic (bundled, default) or speech-cpp (Irodori-TTS through a
-    /// speech.cpp you installed with its own installer; recommended with a GPU). Without
-    /// speech.cpp on this machine the env file keeps Supertonic and says how to install it.
-    #[arg(long, value_parser = ["supertonic", "speech-cpp"], default_value = "supertonic")]
+    /// The voice: supertonic (bundled, default), speech-cpp (Irodori-TTS through a
+    /// speech.cpp you installed with its own installer; recommended with a GPU) or chibi
+    /// (chibi-tts inside the app, for low-end CPUs; its files are downloaded). Without
+    /// speech.cpp on this machine speech-cpp keeps Supertonic and says how to install it.
+    #[arg(long, value_parser = ["supertonic", "speech-cpp", "chibi"], default_value = "supertonic")]
     voice: String,
+    /// What reads the text for --voice chibi: yomi (chibi-yomi, default) or mecari
+    /// (Google's Mecari; about 29 MB instead of 11 MB, starts slower, uses more memory).
+    #[arg(long, value_parser = ["yomi", "mecari"])]
+    chibi_reader: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -144,11 +150,16 @@ struct LocalArgs {
     /// Loopback port for llama-server.
     #[arg(long, default_value_t = aivtuber_setup::config::DEFAULT_LLAMA_PORT)]
     llama_port: u16,
-    /// The voice: supertonic (bundled, default) or speech-cpp (Irodori-TTS through a
-    /// speech.cpp you installed with its own installer; recommended with a GPU). Without
-    /// speech.cpp on this machine the env file keeps Supertonic and says how to install it.
-    #[arg(long, value_parser = ["supertonic", "speech-cpp"], default_value = "supertonic")]
+    /// The voice: supertonic (bundled, default), speech-cpp (Irodori-TTS through a
+    /// speech.cpp you installed with its own installer; recommended with a GPU) or chibi
+    /// (chibi-tts inside the app, for low-end CPUs; its files are downloaded). Without
+    /// speech.cpp on this machine speech-cpp keeps Supertonic and says how to install it.
+    #[arg(long, value_parser = ["supertonic", "speech-cpp", "chibi"], default_value = "supertonic")]
     voice: String,
+    /// What reads the text for --voice chibi: yomi (chibi-yomi, default) or mecari
+    /// (Google's Mecari; about 29 MB instead of 11 MB, starts slower, uses more memory).
+    #[arg(long, value_parser = ["yomi", "mecari"])]
+    chibi_reader: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -192,18 +203,25 @@ fn program_dir() -> Result<PathBuf, String> {
 }
 
 fn voice_choice(flag: &str) -> VoiceChoice {
-    if flag == VoiceChoice::SpeechCpp.flag() {
-        VoiceChoice::SpeechCpp
-    } else {
-        VoiceChoice::Supertonic
+    [VoiceChoice::SpeechCpp, VoiceChoice::Chibi]
+        .into_iter()
+        .find(|choice| choice.flag() == flag)
+        .unwrap_or_default()
+}
+
+/// Whether to read with Mecari; `--chibi-reader` means nothing without chibi.
+fn chibi_mecari(voice: &str, reader: Option<&str>) -> Result<bool, String> {
+    if reader.is_some() && voice_choice(voice) != VoiceChoice::Chibi {
+        return Err("--chibi-reader applies to --voice chibi only".to_owned());
     }
+    Ok(reader == Some("mecari"))
 }
 
 /// `speech devices` runs only when speech.cpp was asked for.
 fn speech_probe(flag: &str) -> voice::Probe {
     match voice_choice(flag) {
         VoiceChoice::SpeechCpp => voice::probe(),
-        VoiceChoice::Supertonic => voice::Probe::Missing,
+        VoiceChoice::Supertonic | VoiceChoice::Chibi => voice::Probe::Missing,
     }
 }
 
@@ -233,6 +251,7 @@ fn run_local(args: LocalArgs, checked: Option<voice::Probe>) -> Result<(), Fail>
         bin_dir: args.from_target,
         hybrid: None,
         voice: voice_choice(&args.voice),
+        chibi_mecari: chibi_mecari(&args.voice, args.chibi_reader.as_deref())?,
         speech: checked.unwrap_or_else(|| speech_probe(&args.voice)),
         platform: local::host_platform()?,
         download: DownloadConfig::default(),
@@ -265,6 +284,7 @@ fn run_hybrid(args: HybridArgs, checked: Option<voice::Probe>) -> Result<(), Fai
         .env_file
         .unwrap_or_else(|| root.join("hybrid-profile.env"));
     let models = hybrid::resolve_models(&args.models)?;
+    let chibi_mecari = chibi_mecari(&args.voice, args.chibi_reader.as_deref())?;
     // Fail before asking for a key that would be thrown away.
     if !args.dry_run && !args.force && env_file.exists() {
         return Err(format!(
@@ -299,6 +319,7 @@ fn run_hybrid(args: HybridArgs, checked: Option<voice::Probe>) -> Result<(), Fai
         bin_dir: args.from_target,
         hybrid: Some(HybridSetup { api_key, models }),
         voice: voice_choice(&args.voice),
+        chibi_mecari,
         speech: checked.unwrap_or_else(|| speech_probe(&args.voice)),
         platform: local::host_platform()?,
         download: DownloadConfig::default(),

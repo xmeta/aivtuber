@@ -135,6 +135,13 @@ fn fixture(tag: &str, evil_llama: bool) -> Fixture {
         b.files.insert(format!("/stt/{n}"), d.clone());
     }
     b.files.insert("/tts.tar.bz2".into(), tts_archive.clone());
+    let chibi = [
+        ("voice.gguf", pattern(900, 50)),
+        ("wasm.bin", pattern(700, 51)),
+    ];
+    for (n, d) in &chibi {
+        b.files.insert(format!("/chibi/{n}"), d.clone());
+    }
     let server = serve(b);
     let u = |p: &str| server.url(p);
 
@@ -145,6 +152,10 @@ fn fixture(tag: &str, evil_llama: bool) -> Fixture {
     let tts_json: Vec<_> = tts_files
         .iter()
         .map(|(n, d)| serde_json::json!({"file": n, "sha256": sha256_hex(d), "size": d.len()}))
+        .collect();
+    let chibi_json: Vec<_> = chibi
+        .iter()
+        .map(|(n, d)| serde_json::json!({"file": n, "url": u(&format!("/chibi/{n}")), "sha256": sha256_hex(d), "size": d.len()}))
         .collect();
     let asset = |file: &str, path: &str, d: &[u8]| serde_json::json!({"file": file, "url": u(path), "sha256": sha256_hex(d), "size": d.len(), "max_extracted_bytes": 1_000_000});
     let manifest_json = serde_json::json!({
@@ -171,10 +182,14 @@ fn fixture(tag: &str, evil_llama: bool) -> Fixture {
         "sherpa_lib": {"version": "x", "assets": {}},
         "models": {
             "k2v2-int8": {"files": stt_json},
+            "chibi-tts-int8": {"files": [chibi_json[0]]},
+            "chibi-tts-int8-mecari": {"files": chibi_json},
             "supertonic-3-int8": {"archive": asset("tts.tar.bz2", "/tts.tar.bz2", &tts_archive), "inner_dir": "voice-dir", "files": tts_json}
         },
         "disclosures": [
             {"id": "supertonic-3-weights", "component": "Voice", "licence": "OpenRAIL-M", "applies_to": ["tts"], "duty": "Disclose that the voice is machine-generated."},
+            {"id": "cy", "component": "chibi", "licence": "L", "applies_to": ["voice:chibi-yomi"], "duty": "Chibi yomi duty."},
+            {"id": "cm", "component": "chibi", "licence": "L", "applies_to": ["voice:chibi-mecari"], "duty": "Chibi mecari duty."},
             {"id": "x", "component": "Sample avatar", "licence": "L", "applies_to": ["avatar"], "duty": "Replace it."},
             {"id": "text", "component": "Text model", "licence": "L", "applies_to": ["profile:default"], "duty": "Text duty."},
             {"id": "vision", "component": "Vision model", "licence": "L", "applies_to": ["profile:vision"], "duty": "Vision duty."},
@@ -230,6 +245,7 @@ fn options(f: &Fixture) -> LocalOptions {
         bin_dir: None,
         hybrid: None,
         voice: VoiceChoice::Supertonic,
+        chibi_mecari: false,
         speech: Probe::Missing,
         platform: platform(),
         download: DownloadConfig {
@@ -362,6 +378,56 @@ fn the_speech_cpp_voice_is_written_with_a_gpu_and_supertonic_is_kept_without_spe
             .iter()
             .any(|w| w.contains("--voice speech-cpp"))
     );
+}
+
+#[test]
+fn the_chibi_voice_downloads_the_reader_files_and_selects_them_in_the_env_file() {
+    let f = fixture("flow-voice-chibi", false);
+    let mut o = options(&f);
+    o.voice = VoiceChoice::Chibi;
+
+    // The dry run lists the reader's files and writes nothing.
+    o.dry_run = true;
+    let (result, out) = go(&f, &o);
+    result.unwrap_or_else(|e| panic!("{e}\n{out}"));
+    assert!(
+        out.contains("download  voice.gguf") && !out.contains("wasm.bin"),
+        "{out}"
+    );
+    assert!(out.contains("Chibi yomi duty."), "{out}");
+    assert!(!o.assets.exists() && !o.env_file.exists());
+
+    o.dry_run = false;
+    let (result, out) = go(&f, &o);
+    result.unwrap_or_else(|e| panic!("{e}\n{out}"));
+    assert!(o.assets.join("chibi/voice.gguf").is_file());
+    assert!(!o.assets.join("chibi/wasm.bin").exists());
+    let env = env_map(&o.env_file);
+    assert_eq!(env["AIVTUBER_TTS_BACKEND"], "chibi");
+    assert_eq!(
+        env["AIVTUBER_CHIBI_MODEL_DIR"],
+        o.assets.join("chibi").display().to_string()
+    );
+    assert!(!env.contains_key("AIVTUBER_TTS_SIDECAR"));
+    // Supertonic is still fetched: starter audio and switching back.
+    assert!(o.assets.join("supertonic/voice-dir/tts.json").is_file());
+
+    // Mecari, offline: its second file is not on disk and is named.
+    o.chibi_mecari = true;
+    o.offline = true;
+    let (result, out) = go(&f, &o);
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("wasm.bin") && !err.contains("voice.gguf"),
+        "{err}\n{out}"
+    );
+
+    // Skipping the step fetches nothing; the kept env file gets the note.
+    o.skip.insert("tts".into());
+    let (result, out) = go(&f, &o);
+    result.unwrap_or_else(|e| panic!("{e}\n{out}"));
+    assert!(out.contains("add the chibi-tts lines by hand"), "{out}");
+    assert!(out.contains("Chibi mecari duty."), "{out}");
 }
 
 #[test]

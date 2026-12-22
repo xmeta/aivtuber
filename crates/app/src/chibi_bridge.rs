@@ -337,6 +337,10 @@ mod tests {
             Err(ChibiSettingsError::Conflict("AIVTUBER_TTS_ENDPOINT"))
         );
         assert_eq!(
+            resolve(&with(&[("AIVTUBER_TTS_SIDECAR", "x")])),
+            Err(ChibiSettingsError::Conflict("AIVTUBER_TTS_SIDECAR"))
+        );
+        assert_eq!(
             resolve(&[(TTS_BACKEND_VAR, "chibi")]),
             Err(ChibiSettingsError::MissingModelDir)
         );

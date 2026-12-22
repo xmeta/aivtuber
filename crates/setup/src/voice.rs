@@ -21,6 +21,8 @@ pub enum VoiceChoice {
     #[default]
     Supertonic,
     SpeechCpp,
+    /// chibi-tts in the app process (#615), CPU only.
+    Chibi,
 }
 
 impl VoiceChoice {
@@ -29,6 +31,7 @@ impl VoiceChoice {
         match self {
             Self::Supertonic => "supertonic",
             Self::SpeechCpp => "speech-cpp",
+            Self::Chibi => "chibi",
         }
     }
 }
@@ -71,6 +74,12 @@ pub enum TtsVoice {
     #[default]
     Supertonic,
     SpeechCpp(SpeechCpp),
+    Chibi {
+        /// The directory `local` puts the pinned files in.
+        model_dir: PathBuf,
+        /// Read with Mecari instead of chibi-yomi.
+        mecari: bool,
+    },
 }
 
 /// The model the app's speech-cpp backend uses by default.
@@ -263,10 +272,11 @@ fn scrub_env(command: &mut Command, present: impl Iterator<Item = std::ffi::OsSt
 /// written when the program answered, also on a CPU (it was asked for by
 /// name, so the warning says it is slower than real time); otherwise
 /// Supertonic is kept and the warning says why and what to do.
+/// chibi needs files, not a probe: [`crate::local`] builds its voice itself.
 pub fn resolve(choice: VoiceChoice, probe: &Probe) -> (TtsVoice, Option<String>) {
     let keep = |why: String| (TtsVoice::Supertonic, Some(why));
     match (choice, probe) {
-        (VoiceChoice::Supertonic, _) => (TtsVoice::Supertonic, None),
+        (VoiceChoice::Supertonic | VoiceChoice::Chibi, _) => (TtsVoice::Supertonic, None),
         (VoiceChoice::SpeechCpp, Probe::Gpu(s) | Probe::CpuOnly(s))
             if s.program.to_string_lossy().contains(['\n', '\r']) =>
         {

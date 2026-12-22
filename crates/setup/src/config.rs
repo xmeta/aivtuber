@@ -180,30 +180,40 @@ pub struct HybridSetup {
 }
 
 /// The voice section. Supertonic is the bundled sidecar the app supervises.
-/// speech.cpp is a worker the app starts itself; it conflicts with the
-/// sidecar's variables, so those are written commented out, ready to switch
-/// back (docs/local-profile-quickstart.adoc, speech.cpp section).
+/// speech.cpp (a worker the app starts) and chibi (in the app process) conflict
+/// with the sidecar's variables, so those are written commented out, ready to
+/// switch back (docs/local-profile-quickstart.adoc).
 fn push_voice(t: &mut String, paths: &Paths, voice: &TtsVoice) {
     let p = |path: &Path| path.display().to_string();
-    let speech = match voice {
-        TtsVoice::Supertonic => None,
-        TtsVoice::SpeechCpp(s) => Some(s),
-    };
-    if let Some(s) = speech {
-        t.push_str("\n# local TTS: Irodori-TTS through a speech.cpp worker the app supervises\n");
-        push(t, "AIVTUBER_TTS_BACKEND", "speech-cpp");
-        push(t, "AIVTUBER_SPEECHCPP_PROGRAM", &p(&s.program));
-        push(t, "AIVTUBER_SPEECHCPP_MODEL", crate::voice::MODEL);
-        match &s.device {
-            Some(device) => push(t, "AIVTUBER_SPEECHCPP_DEVICE", device),
-            None => t.push_str("# no GPU device was listed: the worker chooses (CPU)\n"),
+    let replaced = *voice != TtsVoice::Supertonic;
+    match voice {
+        TtsVoice::Supertonic => t.push_str("\n# local TTS (supervised child)\n"),
+        TtsVoice::SpeechCpp(s) => {
+            t.push_str(
+                "\n# local TTS: Irodori-TTS through a speech.cpp worker the app supervises\n",
+            );
+            push(t, "AIVTUBER_TTS_BACKEND", "speech-cpp");
+            push(t, "AIVTUBER_SPEECHCPP_PROGRAM", &p(&s.program));
+            push(t, "AIVTUBER_SPEECHCPP_MODEL", crate::voice::MODEL);
+            match &s.device {
+                Some(device) => push(t, "AIVTUBER_SPEECHCPP_DEVICE", device),
+                None => t.push_str("# no GPU device was listed: the worker chooses (CPU)\n"),
+            }
         }
+        TtsVoice::Chibi { model_dir, mecari } => {
+            t.push_str("\n# local TTS: chibi-tts inside the app (CPU)\n");
+            push(t, "AIVTUBER_TTS_BACKEND", "chibi");
+            push(t, "AIVTUBER_CHIBI_MODEL_DIR", &p(model_dir));
+            if *mecari {
+                push(t, "AIVTUBER_CHIBI_READER", "mecari");
+            }
+        }
+    }
+    if replaced {
         t.push_str("\n# Supertonic (the bundled voice): to switch back, comment out the lines above\n# and remove the leading `# ` of these\n");
-    } else {
-        t.push_str("\n# local TTS (supervised child)\n");
     }
     let mut line = |key: &str, value: &str| {
-        if speech.is_some() {
+        if replaced {
             t.push_str("# ");
         }
         push(t, key, value);
@@ -595,6 +605,46 @@ mod tests {
         assert!(!map.contains_key("AIVTUBER_SETUP_LLAMA_SERVER"));
         // A server you run yourself was not measured, may not stream.
         assert_eq!(map["AIVTUBER_THINKING_STREAM"], "off");
+    }
+
+    /// The app refuses chibi together with AIVTUBER_TTS_SIDECAR or
+    /// AIVTUBER_TTS_ENDPOINT (crates/app/src/chibi_bridge.rs tests that).
+    #[test]
+    fn the_chibi_voice_replaces_the_sidecar_lines_and_keeps_them_to_switch_back() {
+        let secrets = Secrets::generate().unwrap();
+        for mecari in [false, true] {
+            let voice = TtsVoice::Chibi {
+                model_dir: PathBuf::from("/a/chibi"),
+                mecari,
+            };
+            let hybrid_models = ["a/b".to_owned()];
+            let key = ApiKey::parse("sk-or-test-key").unwrap();
+            for text in [
+                render(
+                    &paths(),
+                    &secrets,
+                    18080,
+                    0,
+                    &setup(LlmMode::Managed),
+                    &voice,
+                ),
+                render_hybrid(&paths(), &secrets, &key, &hybrid_models, &voice),
+            ] {
+                let map: std::collections::BTreeMap<String, String> =
+                    parse_env(&text).into_iter().collect();
+                assert_eq!(map["AIVTUBER_TTS_BACKEND"], "chibi");
+                assert_eq!(map["AIVTUBER_CHIBI_MODEL_DIR"], "/a/chibi");
+                assert_eq!(
+                    map.get("AIVTUBER_CHIBI_READER").map(String::as_str),
+                    mecari.then_some("mecari")
+                );
+                assert!(!map.keys().any(|k| k == "AIVTUBER_TTS_ENDPOINT"
+                    || k.starts_with("AIVTUBER_TTS_SIDECAR")
+                    || k.starts_with("AIVTUBER_SPEECHCPP")));
+                assert!(text.contains("# AIVTUBER_TTS_SIDECAR=/r/local-tts-sidecar\n"));
+                assert!(map.contains_key("AIVTUBER_SPEECH_STT_WORKER"));
+            }
+        }
     }
 
     #[test]
