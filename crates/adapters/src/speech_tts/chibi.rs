@@ -19,7 +19,9 @@
 
 use super::{GenerationSettings, Pcm, SynthError, Synthesizer};
 use crate::speech_stt::pins::{ModelPin, PinnedFile, bundle_sha256};
-use aivtuber_chibi::{ChibiEngine, LoadError, SynthesizeError};
+/// Part of the [`ChibiSpeaker`] contract.
+pub use aivtuber_chibi::SynthesizeError;
+use aivtuber_chibi::{ChibiEngine, LoadError};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;

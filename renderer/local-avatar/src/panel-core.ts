@@ -575,7 +575,117 @@ export interface Tuning {
   emotional_intensity: number;
 }
 
+export const LOCAL_VOICES = ["supertonic", "chibi-yamato", "chibi-mio"] as const;
+export const CHIBI_READERS = ["yomi", "mecari"] as const;
+export type LocalVoiceId = (typeof LOCAL_VOICES)[number];
+export type ChibiReaderId = (typeof CHIBI_READERS)[number];
+
+/** The local voices (#625); `unavailable` is a reason code. */
+export interface LocalVoiceState {
+  active: LocalVoiceId;
+  reader: ChibiReaderId;
+  loading: LocalVoiceId | null;
+  voices: { id: LocalVoiceId; unavailable: string | null }[];
+  readers: { id: ChibiReaderId; unavailable: string | null }[];
+  error: string | null;
+}
+
+const LOCAL_VOICE_NAMES: Record<LocalVoiceId, string> = {
+  supertonic: "Supertonic(標準の声)",
+  "chibi-yamato": "chibi yamato",
+  "chibi-mio": "chibi mio",
+};
+const READER_NAMES: Record<ChibiReaderId, string> = { yomi: "chibi-yomi", mecari: "Mecari" };
+const LOCAL_REASONS: Record<string, string> = {
+  not_configured: "設定されていません",
+  missing_files: "ファイルがありません",
+  files_changed: "ファイルが壊れているか差し替わっています",
+  load_failed: "読み込めませんでした",
+  start_failed: "起動できませんでした",
+  saved_unavailable: "前回選んだ声が使えないため、既定の声にしています",
+};
+
+const localReason = (code: string): string => (Object.hasOwn(LOCAL_REASONS, code) ? LOCAL_REASONS[code]! : "使えません");
+
+function parseLocalVoiceState(value: unknown): LocalVoiceState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const code = (c: unknown): c is string | null => c === null || c === undefined || (typeof c === "string" && c.length <= 40);
+  const options = <T extends string>(list: unknown, ids: readonly T[]) => {
+    if (!Array.isArray(list) || list.length > ids.length) return null;
+    const out: { id: T; unavailable: string | null }[] = [];
+    for (const raw of list) {
+      const o = raw as { id?: unknown; unavailable?: unknown } | null;
+      if (typeof o !== "object" || o === null || !ids.includes(o.id as T) || !code(o.unavailable)) return null;
+      out.push({ id: o.id as T, unavailable: o.unavailable ?? null });
+    }
+    return out;
+  };
+  const voices = options(v.voices, LOCAL_VOICES);
+  const readers = options(v.readers, CHIBI_READERS);
+  if (voices === null || readers === null || !code(v.error)) return null;
+  if (!LOCAL_VOICES.includes(v.active as LocalVoiceId) || !CHIBI_READERS.includes(v.reader as ChibiReaderId)) return null;
+  if (v.loading !== null && !LOCAL_VOICES.includes(v.loading as LocalVoiceId)) return null;
+  return {
+    active: v.active as LocalVoiceId,
+    reader: v.reader as ChibiReaderId,
+    loading: v.loading as LocalVoiceId | null,
+    voices,
+    readers,
+    error: v.error ?? null,
+  };
+}
+
+export interface LocalVoiceView {
+  voices: { id: LocalVoiceId; label: string; checked: boolean; disabled: boolean }[];
+  /** `null` when the reader does not matter. */
+  readers: { id: ChibiReaderId; label: string; selected: boolean; disabled: boolean }[] | null;
+  status: string;
+  health: Health;
+}
+
+/** What the local voice list shows, or `null` when the app cannot switch. */
+export function localVoiceView(state: PanelState | null): LocalVoiceView | null {
+  const voice = state?.status.voice ?? null;
+  const local = voice?.local ?? null;
+  if (voice === null || local === null) return null;
+  const busy = local.loading !== null;
+  const chibi = local.active.startsWith("chibi") || (local.loading?.startsWith("chibi") ?? false);
+  // Also offered when only the other reader's files make chibi choosable.
+  const otherReader =
+    local.voices.some((v) => v.id !== "supertonic" && v.unavailable !== null) &&
+    local.readers.some((r) => r.id !== local.reader && r.unavailable === null);
+  return {
+    voices: local.voices.map((v) => ({
+      id: v.id,
+      label: LOCAL_VOICE_NAMES[v.id] + (v.unavailable === null ? "" : ` — 使えません: ${localReason(v.unavailable)}`),
+      checked: voice.backend === "local" && v.id === local.active,
+      disabled: busy || v.unavailable !== null,
+    })),
+    readers:
+      chibi || otherReader
+        ? local.readers.map((r) => ({
+            id: r.id,
+            label: READER_NAMES[r.id] + (r.unavailable === null ? "" : ` — ${localReason(r.unavailable)}`),
+            selected: r.id === local.reader,
+            disabled: busy || r.unavailable !== null,
+          }))
+        : null,
+    status:
+      local.loading !== null
+        ? `${LOCAL_VOICE_NAMES[local.loading]} を読み込んでいます…(終わるまで今の声で話します)`
+        : local.error === null
+          ? ""
+          : local.error === "saved_unavailable"
+            ? localReason(local.error)
+            : `声を切り替えられませんでした: ${localReason(local.error)}(今の声のままです)`,
+    health: local.error === null ? "ok" : "warn",
+  };
+}
+
 export interface VoiceState {
+  /** The local voices; absent when they cannot be switched. */
+  local?: LocalVoiceState;
   /** The voice that speaks now. */
   backend: "local" | "aivis";
   model_uuid: string | null;
@@ -633,7 +743,10 @@ export function parseVoiceState(value: unknown): VoiceState | null {
   if (k.source !== null && k.source !== "environment" && k.source !== "file") return null;
   if (typeof k.check !== "string" || !KEY_CHECKS.includes(k.check)) return null;
   if (typeof v.preview_text !== "string" || [...v.preview_text].length > 200) return null;
+  // Absent or malformed: the list is hidden, the rest of the section works.
+  const local = parseLocalVoiceState(v.local);
   return {
+    ...(local === null ? {} : { local }),
     backend: v.backend,
     model_uuid: modelUuid,
     model_name: modelName,
@@ -862,7 +975,7 @@ export function voiceView(state: PanelState | null): VoiceView | null {
     summary:
       v.backend === "aivis"
         ? `使用中: Aivis Cloud — ${name}${style}(返信テキストはインターネット上のサービスに送信されます)`
-        : "使用中: ローカルの声(テキストは外部に送信されません)",
+        : `使用中: ローカルの声${v.local ? ` ${LOCAL_VOICE_NAMES[v.local.active]}` : ""}(テキストは外部に送信されません)`,
     health: failure === null ? "ok" : "warn",
     keyText,
     keyHealth: v.key.set && (v.key.check === "rejected" || v.key.check === "network_error" || v.key.check === "unexpected") ? "warn" : "ok",

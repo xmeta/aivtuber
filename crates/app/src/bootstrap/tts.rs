@@ -37,33 +37,20 @@ impl TtsSidecarHandle {
     }
 }
 
-/// `AIVTUBER_TTS_SIDECAR` (off by default): spawn and own `local-tts-sidecar`.
-/// Misconfiguration is a startup error. A sidecar that cannot start or become
-/// ready is not: the app carries on and every reply degrades to the typed
-/// non-verbal reaction, the same as any TTS failure.
-pub(crate) fn start_tts_sidecar(
-    profile: CompositionProfile,
+/// The `AIVTUBER_TTS_SIDECAR*` variables; `None` without the program.
+pub(crate) fn tts_sidecar_settings(
     audio_root: &std::path::Path,
     pack_root: &std::path::Path,
-) -> Result<Option<TtsSidecarHandle>, Box<dyn Error>> {
+) -> Result<Option<TtsSidecarSettings>, Box<dyn Error>> {
     let Some(program) = env_optional("AIVTUBER_TTS_SIDECAR") else {
         return Ok(None);
     };
-    if !profile.local_stack() {
-        return Err(
-            "AIVTUBER_TTS_SIDECAR is supported with AIVTUBER_MODE=local or hybrid only; start the sidecar yourself and point AIVTUBER_TTS_ENDPOINT at it"
-                .into(),
-        );
-    }
-    if !env_bool("AIVTUBER_GENERATIVE_ENABLED", false)? {
-        return Err("AIVTUBER_TTS_SIDECAR requires AIVTUBER_GENERATIVE_ENABLED=true".into());
-    }
     let model_dir = env_path("AIVTUBER_TTS_SIDECAR_MODEL_DIR")
         .ok_or("AIVTUBER_TTS_SIDECAR_MODEL_DIR is required with AIVTUBER_TTS_SIDECAR")?;
     let extra_args: Vec<String> = env_optional("AIVTUBER_TTS_SIDECAR_ARGS")
         .map(|value| value.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default();
-    let settings = TtsSidecarSettings {
+    Ok(Some(TtsSidecarSettings {
         program: PathBuf::from(&program),
         model_dir,
         audio_root: audio_root.to_path_buf(),
@@ -79,6 +66,32 @@ pub(crate) fn start_tts_sidecar(
             60_000,
         )?),
         extra_args,
+    }))
+}
+
+/// `AIVTUBER_TTS_SIDECAR` (off by default): spawn and own `local-tts-sidecar`.
+/// Misconfiguration is a startup error. A sidecar that cannot start or become
+/// ready is not: the app carries on and every reply degrades to the typed
+/// non-verbal reaction, the same as any TTS failure.
+pub(crate) fn start_tts_sidecar(
+    profile: CompositionProfile,
+    audio_root: &std::path::Path,
+    pack_root: &std::path::Path,
+) -> Result<Option<TtsSidecarHandle>, Box<dyn Error>> {
+    if env_optional("AIVTUBER_TTS_SIDECAR").is_none() {
+        return Ok(None);
+    }
+    if !profile.local_stack() {
+        return Err(
+            "AIVTUBER_TTS_SIDECAR is supported with AIVTUBER_MODE=local or hybrid only; start the sidecar yourself and point AIVTUBER_TTS_ENDPOINT at it"
+                .into(),
+        );
+    }
+    if !env_bool("AIVTUBER_GENERATIVE_ENABLED", false)? {
+        return Err("AIVTUBER_TTS_SIDECAR requires AIVTUBER_GENERATIVE_ENABLED=true".into());
+    }
+    let Some(settings) = tts_sidecar_settings(audio_root, pack_root)? else {
+        return Ok(None);
     };
     let config = settings.sidecar_config()?;
     // Operator-facing notice of the voice licence (S2a decision Q1).

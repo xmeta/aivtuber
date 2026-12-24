@@ -134,6 +134,7 @@ import {
   VOICE_INPUT_EXPLANATION,
   MAX_VOICE_INPUT_REASON_CHARS,
   voiceView,
+  localVoiceView,
   conversation,
   conversationLog,
   voiceEntries,
@@ -506,6 +507,40 @@ describe("voice state", () => {
     expect(state()!.status.voice).toBeNull();
     expect(voiceView(state())).toBeNull();
     expect(voiceView(null)).toBeNull();
+  });
+
+  test("the local voice list shows why a voice cannot be chosen and drops a malformed list", () => {
+    const local = {
+      active: "chibi-yamato",
+      reader: "mecari",
+      loading: null,
+      voices: [
+        { id: "supertonic", unavailable: "not_configured" },
+        { id: "chibi-yamato", unavailable: null },
+        { id: "chibi-mio", unavailable: null },
+      ],
+      readers: [
+        { id: "yomi", unavailable: "missing_files" },
+        { id: "mecari", unavailable: null },
+      ],
+      error: "files_changed",
+    };
+    const parsed = parseVoiceState({ ...voice(), local })!;
+    expect(parsed.local?.active).toBe("chibi-yamato");
+    const view = localVoiceView({ status: { voice: parsed } } as never)!;
+    expect(view.voices[0]).toMatchObject({ disabled: true, checked: false });
+    expect(view.voices[0]!.label).toContain("設定されていません");
+    expect(view.voices[1]).toMatchObject({ checked: true, disabled: false });
+    expect(view.readers?.map((r) => r.disabled)).toEqual([true, false]);
+    expect(view.health).toBe("warn");
+    const loading = localVoiceView({ status: { voice: parseVoiceState({ ...voice(), local: { ...local, loading: "supertonic" } })! } } as never)!;
+    expect(loading.status).toContain("読み込んでいます");
+    expect(loading.voices.every((v) => v.disabled)).toBe(true);
+    for (const bad of [{ ...local, active: "/path" }, { ...local, voices: [{ id: "x", unavailable: null }] }, 3]) {
+      const state = parseVoiceState({ ...voice(), local: bad })!;
+      expect(state.backend).toBe("local");
+      expect(state.local).toBeUndefined();
+    }
   });
 
   test("parseVoiceState accepts exactly the documented shape", () => {

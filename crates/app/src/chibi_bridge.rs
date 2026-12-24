@@ -19,14 +19,23 @@
 //! | `AIVTUBER_CHIBI_READER` | `yomi` (default) or `mecari`: with `mecari` the model directory holds the chibi-tts GGUF, `mecari_wasm_wrapper.wasm` and `mecari_prons_pitch.bin.xz` |
 //! | `AIVTUBER_CHIBI_TIMEOUT_MS` | total budget for one synthesis, default 12000 |
 //! | `AIVTUBER_CHIBI_AMPLITUDE_VISEMES` | derive a mouth track from the audio, default on |
+//!
+//! With `AIVTUBER_TTS_SIDECAR` set as well, chibi is the voice at start and
+//! Supertonic can be chosen in the panel (#625); the sidecar is not started
+//! until then. With voice settings composed, a `AIVTUBER_CHIBI_MODEL_DIR`
+//! without `AIVTUBER_TTS_BACKEND=chibi` makes the chibi voices choosable.
 
 use crate::CompositionProfile;
+use crate::local_voices::LocalChoice;
 use crate::voicevox_bridge::{TTS_BACKEND_VAR, start_loopback_bridge};
+use aivtuber_adapters::TtsTarget;
+use aivtuber_adapters::speech_stt::pins::ModelPin;
 use aivtuber_adapters::speech_tts::chibi::{
     CHIBI_INT4, CHIBI_INT4_MECARI, CHIBI_INT8, CHIBI_INT8_MECARI, ChibiConfig, ChibiSynthesizer,
     MECARI_LICENCE_NOTICE, VOICE_LICENCE_NOTICE, VOICES, uses_mecari,
 };
 use aivtuber_adapters::speech_tts::server::ServerHandle;
+use aivtuber_domain::{ChibiReader, LocalVoice};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -43,6 +52,15 @@ const DEFAULT_TIMEOUT_MS: u64 = 12_000;
 /// backend.
 pub(crate) fn is_chibi_backend_name(name: &str) -> bool {
     name == "chibi"
+}
+
+fn pin_for(int4: bool, mecari: bool) -> ModelPin {
+    match (int4, mecari) {
+        (false, false) => CHIBI_INT8,
+        (true, false) => CHIBI_INT4,
+        (false, true) => CHIBI_INT8_MECARI,
+        (true, true) => CHIBI_INT4_MECARI,
+    }
 }
 
 /// A typed startup error: every misconfiguration names the variable.
@@ -122,11 +140,17 @@ impl ChibiSettings {
         if !generative_enabled {
             return Err(ChibiSettingsError::GenerativeDisabled);
         }
-        for name in ["AIVTUBER_TTS_SIDECAR", "AIVTUBER_TTS_ENDPOINT"] {
-            if get(name).is_some() {
-                return Err(ChibiSettingsError::Conflict(name));
-            }
+        // The sidecar lines (with their endpoint) mean "Supertonic can be
+        // chosen"; an endpoint alone would be a second voice with no owner.
+        if get("AIVTUBER_TTS_SIDECAR").is_none() && get("AIVTUBER_TTS_ENDPOINT").is_some() {
+            return Err(ChibiSettingsError::Conflict("AIVTUBER_TTS_ENDPOINT"));
         }
+        Self::from_vars(get).map(Some)
+    }
+
+    /// The chibi variables alone, whatever voice is selected.
+    pub fn from_vars(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, ChibiSettingsError> {
+        let lower = |name: &str| get(name).map(|value| value.trim().to_ascii_lowercase());
         let model_dir = get(CHIBI_MODEL_DIR_VAR).ok_or(ChibiSettingsError::MissingModelDir)?;
         let int4 = match lower(CHIBI_WEIGHTS_VAR).as_deref() {
             None | Some("int8") => false,
@@ -138,12 +162,7 @@ impl ChibiSettings {
             Some("mecari") => true,
             Some(_) => return Err(ChibiSettingsError::InvalidReader),
         };
-        let pin = match (int4, mecari) {
-            (false, false) => CHIBI_INT8,
-            (true, false) => CHIBI_INT4,
-            (false, true) => CHIBI_INT8_MECARI,
-            (true, true) => CHIBI_INT4_MECARI,
-        };
+        let pin = pin_for(int4, mecari);
         let voice = match lower(CHIBI_VOICE_VAR) {
             None => VOICES[0],
             Some(name) => VOICES
@@ -165,7 +184,7 @@ impl ChibiSettings {
             Some("0" | "false" | "no" | "off") => false,
             Some(_) => return Err(ChibiSettingsError::InvalidFlag),
         };
-        Ok(Some(Self {
+        Ok(Self {
             config: ChibiConfig {
                 model_dir: PathBuf::from(model_dir.trim()),
                 pin,
@@ -173,7 +192,42 @@ impl ChibiSettings {
             },
             synth_timeout: Duration::from_millis(synth_timeout_ms),
             amplitude_visemes,
-        }))
+        })
+    }
+
+    /// These settings for another of the two voices and either reader (the
+    /// weights and the directory stay). `voice` must be a chibi voice.
+    pub fn with(&self, voice: LocalVoice, reader: ChibiReader) -> Self {
+        let int4 = self.config.pin.model_id.contains("int4");
+        let mut next = self.clone();
+        next.config.pin = pin_for(int4, reader == ChibiReader::Mecari);
+        next.config.voice = VOICES[usize::from(voice == LocalVoice::ChibiMio)];
+        next
+    }
+
+    /// The environment's voice and reader.
+    pub fn choice(&self) -> LocalChoice {
+        LocalChoice {
+            voice: if self.config.voice == VOICES[1] {
+                LocalVoice::ChibiMio
+            } else {
+                LocalVoice::ChibiYamato
+            },
+            reader: if uses_mecari(&self.config.pin) {
+                ChibiReader::Mecari
+            } else {
+                ChibiReader::Yomi
+            },
+        }
+    }
+
+    /// Whether every pinned file is there with the pinned size. The digests
+    /// are checked when the voice is loaded.
+    pub fn files_present(&self) -> bool {
+        self.config.pin.files.iter().all(|file| {
+            std::fs::metadata(self.config.model_dir.join(file.file_name))
+                .is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
+        })
     }
 
     /// `model_alias` recorded in TTS provenance.
@@ -220,6 +274,16 @@ impl ChibiBridge {
 
     pub fn settings(&self) -> &ChibiSettings {
         &self.settings
+    }
+
+    /// The adapter target of this voice.
+    pub fn target(&self) -> TtsTarget {
+        TtsTarget {
+            endpoint: self.tts_endpoint.clone(),
+            backend_name: aivtuber_adapters::speech_tts::chibi::BACKEND_NAME.to_owned(),
+            model_alias: Some(self.settings.model_alias()),
+            model_version: None,
+        }
     }
 
     pub fn stats(&self) -> aivtuber_adapters::speech_tts::server::ServerStats {
@@ -336,9 +400,13 @@ mod tests {
             resolve(&with(&[("AIVTUBER_TTS_ENDPOINT", "x")])),
             Err(ChibiSettingsError::Conflict("AIVTUBER_TTS_ENDPOINT"))
         );
-        assert_eq!(
-            resolve(&with(&[("AIVTUBER_TTS_SIDECAR", "x")])),
-            Err(ChibiSettingsError::Conflict("AIVTUBER_TTS_SIDECAR"))
+        // The sidecar lines beside chibi mean Supertonic can be chosen (#625).
+        assert!(
+            resolve(&with(&[
+                ("AIVTUBER_TTS_SIDECAR", "x"),
+                ("AIVTUBER_TTS_ENDPOINT", "y"),
+            ]))
+            .is_ok()
         );
         assert_eq!(
             resolve(&[(TTS_BACKEND_VAR, "chibi")]),

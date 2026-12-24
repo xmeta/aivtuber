@@ -98,9 +98,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Optional speech.cpp worker backend (Irodori-TTS v5, CPU or Vulkan, Windows included).
     let speechcpp_bridge = start_speechcpp_bridge(profile, &audio_root, &pack_root)?;
     // #611: optional in-process chibi-tts backend (CPU, operator-placed model files).
-    let chibi_bridge = start_chibi_bridge(profile, &audio_root, &pack_root)?;
+    let mut chibi_bridge = start_chibi_bridge(profile, &audio_root, &pack_root)?;
     // #220 S2b: optional supervised local TTS sidecar (local and hybrid profiles only).
-    let mut tts_sidecar = start_tts_sidecar(profile, &audio_root, &pack_root)?;
+    // With chibi as the voice it is not started until Supertonic is chosen
+    // in the panel (#625).
+    let mut tts_sidecar = if chibi_bridge.is_some() {
+        None
+    } else {
+        start_tts_sidecar(profile, &audio_root, &pack_root)?
+    };
     // #404: the operator's character sheet, read once and bounded. Unset = no
     // persona and nothing changes; the outcome is announced below once the
     // generative path and the Thinking endpoint are known.
@@ -112,6 +118,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         runtime: generative_configured,
         model_switcher,
         voice: voice_controller,
+        local_voices,
         thinking_egress_host,
         thinking_endpoint_is_loopback,
         thinking_meter,
@@ -165,6 +172,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     // #357: the model selector only exists next to a composed generative path.
     let model_switcher = model_switcher.filter(|_| generative.is_some());
+    // #625: the controller owns the chibi engine from here, so switching away
+    // frees it.
+    let voice_controller = voice_controller.map(|controller| match local_voices {
+        Some(local) => controller.with_local_voices(
+            local,
+            chibi_bridge
+                .take()
+                .map(|bridge| Box::new(bridge) as Box<dyn std::any::Any + Send>),
+        ),
+        None => controller,
+    });
     // #360: the voice settings only exist next to a composed generative path.
     let voice_controller = voice_controller.filter(|_| generative.is_some());
     // #367: the usage totals only exist next to a composed generative path.

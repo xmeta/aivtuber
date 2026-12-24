@@ -1,17 +1,19 @@
 use super::env::*;
+use super::tts::tts_sidecar_settings;
 use aivtuber_adapters::speech_tts::pins::{SUPERTONIC_3_INT8, SUPERTONIC_MODEL_ALIAS};
 use aivtuber_adapters::speech_tts::supervisor::LivenessGatedTts;
 use aivtuber_adapters::{
     LocalAvatarHandle, NormalizedHttpTtsAdapter, NormalizedHttpTtsConfig, OpenAiResponsesAdapter,
     OpenAiResponsesConfig, SecretString, StreamLimits, SystemHostResolver, ThinkingAuthentication,
-    endpoint_origin, verify_loopback_endpoint,
+    TtsTarget, endpoint_origin, verify_loopback_endpoint,
 };
 use aivtuber_app::{
     AIVIS_ENDPOINT_VAR, AIVIS_KEY_FILE_VAR, AIVIS_KEY_VAR, AIVIS_TIMEOUT_VAR, AIVIS_VISEMES_VAR,
     AVATAR_DIR_VAR, AVATAR_SETTINGS_VAR, AivisBridge, AvatarController, AvatarEnvironment,
-    CHAT_SETTINGS_VAR, ChatIngressController, ChatIngressEnvironment, CompositionProfile,
-    DEFAULT_WARMUP_TIMEOUT_MS, GenerativeRuntime, IrodoriBridge, ModelSwitcher, PhraseMode,
-    PreviewSlot, PreviewThinking, RawIngressConfig, RuntimeRetentionPolicy, SwitchWarmup,
+    CHAT_SETTINGS_VAR, CHIBI_MODEL_DIR_VAR, ChatIngressController, ChatIngressEnvironment,
+    ChibiSettings, CompositionProfile, DEFAULT_WARMUP_TIMEOUT_MS, GenerativeRuntime, IrodoriBridge,
+    LocalChoice, LocalVoices, ModelSwitcher, PhraseMode, PreviewSlot, PreviewThinking,
+    RawIngressConfig, RuntimeRetentionPolicy, SupertonicVoice, SwitchWarmup,
     ThinkingEgressAllowlist, VOICE_SETTINGS_VAR, VoiceController, VoiceEnvironment, VoicePaths,
     VoicevoxBridge, WarmupMode, YOUTUBE_API_BASE_VAR, YOUTUBE_KEY_FILE_VAR,
     apply_thinking_provider_env, is_acceptable_api_base, is_valid_key, openrouter_preset_active,
@@ -19,7 +21,7 @@ use aivtuber_app::{
     warmup_timeout,
 };
 use aivtuber_asset_store::RuntimeCompatibility;
-use aivtuber_domain::ThinkingModelCatalog;
+use aivtuber_domain::{ChibiReader, LocalVoice, ThinkingModelCatalog};
 use aivtuber_generative::{
     AffectConfig, GenerativePipeline, PerformanceCompiler, PerformanceCompilerConfig, PhraseConfig,
     SpeechLexicon, StreamPolicy,
@@ -39,6 +41,8 @@ pub(crate) struct GenerativeParts {
     pub(crate) model_switcher: Option<ModelSwitcher>,
     /// #360: live voice settings.
     pub(crate) voice: Option<VoiceController>,
+    /// #625: composed onto `voice` with the engine already speaking.
+    pub(crate) local_voices: Option<LocalVoices>,
     /// #364: the allowlisted remote host Thinking traffic goes to under the
     /// hybrid profile; `None` when nothing leaves the machine.
     pub(crate) thinking_egress_host: Option<String>,
@@ -88,6 +92,7 @@ pub(crate) fn build_generative_runtime(
             runtime: None,
             model_switcher: None,
             voice: None,
+            local_voices: None,
             thinking_egress_host: None,
             thinking_endpoint_is_loopback: true,
             thinking_meter: None,
@@ -383,18 +388,37 @@ pub(crate) fn build_generative_runtime(
     let preview_slot = PreviewSlot::default();
     let voice_controller = build_voice_controller(
         profile,
-        voicevox.is_some()
-            || aivis.is_some()
-            || irodori.is_some()
-            || speechcpp.is_some()
-            || chibi.is_some(),
+        // chibi does not switch the settings off: it is one of the local
+        // voices they choose between (#625).
+        voicevox.is_some() || aivis.is_some() || irodori.is_some() || speechcpp.is_some(),
         &tts,
         &voice_bypass,
         &preview_slot,
         audio_root,
         pack_root,
     )?;
-    let tts: Arc<dyn aivtuber_domain::TtsEngine> = match supervised_tts {
+    // #625: the local voices the panel can switch between.
+    let sidecar_alive = supervised_tts
+        .clone()
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let local_voices = if voice_controller.is_some() {
+        Some(build_local_voices(
+            chibi,
+            &tts,
+            supervised_tts.is_some(),
+            Arc::clone(&sidecar_alive),
+            audio_root,
+            pack_root,
+        )?)
+    } else {
+        None
+    };
+    // A sidecar that may be started later needs the gate from the start.
+    let gate = supervised_tts.is_some()
+        || local_voices
+            .as_ref()
+            .is_some_and(|local| local.sidecar_managed);
+    let tts: Arc<dyn aivtuber_domain::TtsEngine> = match gate.then_some(sidecar_alive) {
         Some(alive) => {
             Arc::new(LivenessGatedTts::new(Arc::new(tts), alive).with_bypass(voice_bypass))
         }
@@ -446,12 +470,86 @@ pub(crate) fn build_generative_runtime(
         runtime: Some(runtime),
         model_switcher,
         voice: voice_controller,
+        local_voices,
         thinking_egress_host,
         thinking_endpoint_is_loopback,
         thinking_meter: Some(thinking_meter),
         affect_judge_stats,
         face_settle_baseline: affect_expression.then_some((baseline_preset, 0.4)),
     })
+}
+
+/// #625: what the environment offers as local voices. The one speaking at
+/// start is chibi when `AIVTUBER_TTS_BACKEND=chibi`, else the configured TTS
+/// endpoint (the Supertonic sidecar in a setup-written env file). A voice with
+/// incomplete settings is unavailable, not a startup error.
+fn build_local_voices(
+    chibi: Option<&aivtuber_app::ChibiBridge>,
+    tts: &NormalizedHttpTtsAdapter,
+    sidecar_started: bool,
+    sidecar_alive: Arc<AtomicBool>,
+    audio_root: &std::path::Path,
+    pack_root: &std::path::Path,
+) -> Result<LocalVoices, Box<dyn Error>> {
+    let chibi_settings = match chibi {
+        Some(bridge) => Some(bridge.settings().clone()),
+        None if env_optional(CHIBI_MODEL_DIR_VAR).is_some() => {
+            ChibiSettings::from_vars(&|name| env_optional(name))
+                .map_err(|error| eprintln!("voice: the chibi voices are unavailable: {error}"))
+                .ok()
+        }
+        None => None,
+    };
+    let environment = chibi_settings.as_ref().map(ChibiSettings::choice);
+    let (default, supertonic) = match chibi {
+        Some(bridge) => {
+            let supertonic = tts_sidecar_settings(audio_root, pack_root)
+                .and_then(|settings| {
+                    if let Some(settings) = &settings {
+                        settings.sidecar_config()?;
+                    }
+                    Ok(settings)
+                })
+                .unwrap_or_else(|error| {
+                    eprintln!("voice: Supertonic is unavailable: {error}");
+                    None
+                })
+                .map(|settings| SupertonicVoice {
+                    target: TtsTarget {
+                        endpoint: settings.endpoint.clone(),
+                        backend_name: aivtuber_adapters::speech_tts::BACKEND_NAME.to_owned(),
+                        model_alias: Some(SUPERTONIC_MODEL_ALIAS.to_owned()),
+                        model_version: Some(aivtuber_adapters::speech_stt::pins::bundle_sha256(
+                            &SUPERTONIC_3_INT8,
+                        )),
+                    },
+                    sidecar: Some(settings),
+                });
+            (bridge.settings().choice(), supertonic)
+        }
+        None => (
+            LocalChoice {
+                voice: LocalVoice::Supertonic,
+                reader: environment.map_or(ChibiReader::Yomi, |choice| choice.reader),
+            },
+            Some(SupertonicVoice {
+                target: tts.target(),
+                sidecar: if sidecar_started {
+                    tts_sidecar_settings(audio_root, pack_root)?
+                } else {
+                    None
+                },
+            }),
+        ),
+    };
+    Ok(LocalVoices::from_settings(
+        default,
+        supertonic,
+        chibi_settings,
+        sidecar_alive,
+        audio_root.to_path_buf(),
+        pack_root.to_path_buf(),
+    ))
 }
 
 /// #360: the live voice settings. `AIVTUBER_VOICE_SETTINGS` names the file

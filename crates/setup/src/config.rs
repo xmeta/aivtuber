@@ -180,12 +180,13 @@ pub struct HybridSetup {
 }
 
 /// The voice section. Supertonic is the bundled sidecar the app supervises.
-/// speech.cpp (a worker the app starts) and chibi (in the app process) conflict
-/// with the sidecar's variables, so those are written commented out, ready to
-/// switch back (docs/local-profile-quickstart.adoc).
+/// speech.cpp (a worker the app starts) conflicts with the sidecar's variables,
+/// so those are written commented out, ready to switch back. With chibi (in the
+/// app process) they stay set: Supertonic can then be chosen in the operation
+/// panel and is not started until it is (docs/local-profile-quickstart.adoc).
 fn push_voice(t: &mut String, paths: &Paths, voice: &TtsVoice) {
     let p = |path: &Path| path.display().to_string();
-    let replaced = *voice != TtsVoice::Supertonic;
+    let replaced = matches!(voice, TtsVoice::SpeechCpp(_));
     match voice {
         TtsVoice::Supertonic => t.push_str("\n# local TTS (supervised child)\n"),
         TtsVoice::SpeechCpp(s) => {
@@ -208,6 +209,11 @@ fn push_voice(t: &mut String, paths: &Paths, voice: &TtsVoice) {
                 push(t, "AIVTUBER_CHIBI_READER", "mecari");
             }
         }
+    }
+    if matches!(voice, TtsVoice::Chibi { .. }) {
+        t.push_str(
+            "\n# Supertonic (the bundled voice): choose it in the panel; started only then\n",
+        );
     }
     if replaced {
         t.push_str("\n# Supertonic (the bundled voice): to switch back, comment out the lines above\n# and remove the leading `# ` of these\n");
@@ -607,10 +613,10 @@ mod tests {
         assert_eq!(map["AIVTUBER_THINKING_STREAM"], "off");
     }
 
-    /// The app refuses chibi together with AIVTUBER_TTS_SIDECAR or
-    /// AIVTUBER_TTS_ENDPOINT (crates/app/src/chibi_bridge.rs tests that).
+    /// The sidecar lines beside chibi make Supertonic choosable in the panel
+    /// (crates/app/src/chibi_bridge.rs tests that the app accepts them).
     #[test]
-    fn the_chibi_voice_replaces_the_sidecar_lines_and_keeps_them_to_switch_back() {
+    fn the_chibi_voice_keeps_the_sidecar_lines_so_the_panel_can_choose_supertonic() {
         let secrets = Secrets::generate().unwrap();
         for mecari in [false, true] {
             let voice = TtsVoice::Chibi {
@@ -638,10 +644,10 @@ mod tests {
                     map.get("AIVTUBER_CHIBI_READER").map(String::as_str),
                     mecari.then_some("mecari")
                 );
-                assert!(!map.keys().any(|k| k == "AIVTUBER_TTS_ENDPOINT"
-                    || k.starts_with("AIVTUBER_TTS_SIDECAR")
-                    || k.starts_with("AIVTUBER_SPEECHCPP")));
-                assert!(text.contains("# AIVTUBER_TTS_SIDECAR=/r/local-tts-sidecar\n"));
+                assert_eq!(map["AIVTUBER_TTS_SIDECAR"], "/r/local-tts-sidecar");
+                assert_eq!(map["AIVTUBER_TTS_SIDECAR_MODEL_DIR"], "/a/tts");
+                assert!(map.contains_key("AIVTUBER_TTS_ENDPOINT"));
+                assert!(!map.keys().any(|k| k.starts_with("AIVTUBER_SPEECHCPP")));
                 assert!(map.contains_key("AIVTUBER_SPEECH_STT_WORKER"));
             }
         }

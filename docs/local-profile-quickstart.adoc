@@ -117,7 +117,7 @@ Each step is skipped if its result is already on disk and matches its pin, so th
 |`--profile default\|perception` |The model profile (next section). Default: `default`.
 |`--with-model ID` |Also download an optional Thinking model (repeatable; today `qwen3-4b`, Qwen3-4B-Instruct-2507 Q4_K_M, 2.5 GB, Apache-2.0), with the same verified download and the licence duty printed. Nothing optional is downloaded unless you name it. See <<model-switch>>.
 |`--llm-endpoint URL` |Use a model server you run yourself (an `http://` loopback URL; a bare host and port gets `/v1/responses`). Nothing is fetched for llama.cpp or the model, and `start` runs only the app. The model name in the env file is the profile's alias; edit `AIVTUBER_OPENAI_MODEL` if your server names it differently.
-|`--voice supertonic\|speech-cpp\|chibi` |The voice the env file selects (#604). `supertonic` (default): the bundled voice, as before. `speech-cpp`: Irodori-TTS through a speech.cpp you installed yourself (<<speech-cpp-voice>>); recommended with a GPU only. Setup finds `speech` on `PATH` or in the installer's folder, asks `speech devices` for a GPU and writes the backend lines with the Supertonic lines commented out. Without speech.cpp it keeps Supertonic and prints how to install it; it never installs it. `chibi` (#615): chibi-tts inside the app, for low-end CPUs (<<chibi-voice>>); setup downloads its files into `local-assets/chibi/` (part of the `tts` step), selects it in the env file with the Supertonic lines commented out, and prints its notice. The Supertonic files are fetched either way (starter audio, switching back). Also on `hybrid`.
+|`--voice supertonic\|speech-cpp\|chibi` |The voice the env file selects (#604). `supertonic` (default): the bundled voice, as before. `speech-cpp`: Irodori-TTS through a speech.cpp you installed yourself (<<speech-cpp-voice>>); recommended with a GPU only. Setup finds `speech` on `PATH` or in the installer's folder, asks `speech devices` for a GPU and writes the backend lines with the Supertonic lines commented out. Without speech.cpp it keeps Supertonic and prints how to install it; it never installs it. `chibi` (#615): chibi-tts inside the app, for low-end CPUs (<<chibi-voice>>); setup downloads its files into `local-assets/chibi/` (part of the `tts` step), selects it in the env file, keeps the Supertonic lines so the panel can switch to it (<<local-voices>>), and prints its notice. The Supertonic files are fetched either way (starter audio, switching back). Also on `hybrid`.
 |`--chibi-reader yomi\|mecari` |With `--voice chibi` only: what reads the text. Default `yomi` (chibi-yomi); `mecari` downloads Mecari's two files instead (<<chibi-mecari>>).
 |`--from-target DIR` |Developers: run from a source checkout, see <<from-source-checkout>>.
 |`--skip llama,llm,vad,stt,tts,avatar,audio` |Leave steps out (a model you already have, for example). With `llm` or `llama` skipped and no `--llm-endpoint`, the env file records `AIVTUBER_SETUP_LLAMA_MODE=missing` with the model paths commented out, and `aivtuber-setup start` refuses with the way out instead of pointing at a file that is not there. A model that is already on disk still counts, so `--skip llm` on a second run keeps a working env file.
@@ -165,7 +165,7 @@ Only models that are installed are offered, and the app refuses any name outside
 [#voice-panel]
 === Choosing the voice from the panel (Aivis Cloud, issue #360)
 
-The panel's *声* section replaces editing environment variables for the voice. Two voices exist: the *local voice* (the default; nothing leaves the machine) and an *Aivis Cloud voice* picked from AivisHub. Every change in this section is applied live, to the next utterance, with no restart, and it survives a restart.
+The panel's *声* section replaces editing environment variables for the voice. Two kinds of voice exist: a *local voice* (the default; nothing leaves the machine; see <<local-voices>>) and an *Aivis Cloud voice* picked from AivisHub. Every change in this section is applied live, to the next utterance, with no restart, and it survives a restart.
 
 . *API key.* Create a key and credits at https://api.aivis-project.com/. Paste the key into the password field and press "保存して確認". It is stored in its own file, `local-aivis-key.txt`, beside `local-profile.env` (owner-only permissions where the OS supports them: mode `0600` on Linux and macOS, and on Windows only the file's owner is granted access through `icacls`), written atomically. The page never shows it again: the panel shows only 設定済み / 未設定, where the key comes from and the result of an authenticated check (有効, 拒否されました, or a network error). The key is never returned by any endpoint, logged, audited or printed. If `AIVIS_API` is set in the environment of the app it *wins* over the stored key and the panel says so. "削除" removes the file (and returns to the local voice if Aivis was speaking and no other key is set).
 . *Find a model.* Type a keyword (or leave it empty), pick an order (ダウンロード順, いいね順, 新着順) and press "検索". The app asks the public AivisHub list for you (the page never talks to the internet; it shows at most 24 models per page with their licence names and the author's description, as plain text). Select one to see its speakers and styles.
@@ -174,6 +174,16 @@ The panel's *声* section replaces editing environment variables for the voice. 
 . *Style, tuning, preview.* Changing the speaker or style of the voice that is speaking applies live. The four sliders (話す速さ 0.5 to 2.0, ピッチ -1.0 to 1.0, 音量 0.0 to 2.0, 感情の強さ 0.0 to 2.0; defaults 1, 0, 1, 1) apply live too, are checked by the app against the API's bounds, and are kept for the next time. "試し読み" speaks one fixed Japanese sentence with the current voice through the normal output path (so it is audited, and mute and stop apply to it); there is no free-text preview. A preview costs one synthesis of Aivis credits when Aivis is speaking.
 
 Failures are shown in the panel and degrade like any TTS failure (the viewer sees the non-verbal reaction, the performer carries on): a rejected key (HTTP 401/403), no credit (HTTP 402), a rate limit, an outage or no network. The last failure is shown as a status code or an I/O kind, never the text or the key, and clears on the next success or change.
+
+[#local-voices]
+*Local voices (issue #625).* "ローカルの声" at the top of the section lists Supertonic, chibi yamato and chibi mio; a voice the install cannot speak is greyed out with the reason. The list comes from the env file, never from the page:
+
+* Supertonic needs the `AIVTUBER_TTS_SIDECAR*` lines and `AIVTUBER_TTS_ENDPOINT` (a setup-written env file has them).
+* The chibi voices need `AIVTUBER_CHIBI_MODEL_DIR` with the pinned files (<<chibi-voice>>); `AIVTUBER_TTS_BACKEND=chibi` is only needed to start on chibi. So a Supertonic install gains them with one line, after putting the files there.
+
+`AIVTUBER_TTS_BACKEND=chibi` names the voice at the first start; once you choose one in the panel, that choice is saved in `local-voice.json` and wins. A chibi voice also offers the reader (chibi-yomi or Mecari), each available when its files are in the directory. A voice is loaded in the background: the old one keeps speaking until the new one is ready (Supertonic can take from a few seconds to a few minutes the first time), and stays if it fails, with the reason in the panel. Pins are verified on every load. Switching away from a chibi voice frees its model; the Supertonic sidecar, once started, keeps running until the app stops. If the saved voice's files are gone at start, the app says so and uses the env file's voice. The cached starter reactions are recorded in Supertonic's voice whatever is chosen.
+
+Because the voice settings now apply to a chibi env file too, an Aivis Cloud choice saved earlier in `local-voice.json` is used again at start there (the log says that reply text is sent to Aivis Cloud); press "ローカルの声に戻す" to stop it.
 
 `aivtuberctl` does the non-secret parts: `aivtuberctl voice local`, `aivtuberctl voice aivis --confirm-egress`, `aivtuberctl voice set --style 3 --speaking-rate 1.2 --pitch -0.1 [--model UUID --speaker UUID --credit "..."]`, `aivtuberctl voice preview`, `voice key-check`, `voice key-remove`, and `aivtuberctl status` prints a `voice` line. There is deliberately no command that takes the key: it would sit in a command line and a request log, so the key is entered in the panel (or set as `AIVIS_API`).
 
@@ -613,16 +623,7 @@ For int4, replace `int8` with `int4` in both file names.
 |`chibi-yomi-int4.gguf` |6,764,960 |`a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873`
 |`words.tsv` (both) |193,974 |`81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e`
 |===
-. In the env file `aivtuber-setup` wrote, put `# ` in front of these five lines (the app refuses to start when chibi and the Supertonic sidecar are both selected; removing the `# ` again switches back):
-+
-[source,sh]
-----
-# AIVTUBER_TTS_ENDPOINT=...
-# AIVTUBER_TTS_SIDECAR=...
-# AIVTUBER_TTS_SIDECAR_MODEL_DIR=...
-# AIVTUBER_TTS_SIDECAR_AMPLITUDE_VISEMES=...
-# AIVTUBER_TTS_SIDECAR_READY_TIMEOUT_MS=...
-----
+. In the env file `aivtuber-setup` wrote, keep the five Supertonic lines (`AIVTUBER_TTS_ENDPOINT` and the four `AIVTUBER_TTS_SIDECAR*`) as they are: with chibi selected they only make Supertonic choosable in the panel (<<local-voices>>), and it is not started until you choose it. (If they are commented out, as `aivtuber-setup` wrote them before issue #625, remove the leading `# ` to get the choice; with them commented out chibi still works alone.)
 +
 Then add these lines:
 +
