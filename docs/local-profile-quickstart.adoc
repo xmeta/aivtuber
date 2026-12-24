@@ -176,7 +176,7 @@ The panel's *声* section replaces editing environment variables for the voice. 
 Failures are shown in the panel and degrade like any TTS failure (the viewer sees the non-verbal reaction, the performer carries on): a rejected key (HTTP 401/403), no credit (HTTP 402), a rate limit, an outage or no network. The last failure is shown as a status code or an I/O kind, never the text or the key, and clears on the next success or change.
 
 [#local-voices]
-*Local voices (issue #625).* "ローカルの声" at the top of the section lists Supertonic, chibi yamato and chibi mio; a voice the install cannot speak is greyed out with the reason. The list comes from the env file, never from the page:
+*Local voices (issue #625).* The section first asks for the kind of voice (Supertonic, chibi or Aivis Cloud; the one in use is marked) and then shows only that kind's details: the Supertonic voice, chibi yamato / mio and the reader, or the Aivis Cloud key and model search. Choosing a kind switches nothing; choosing a voice does. A voice the install cannot speak is greyed out with the reason. The list comes from the env file, never from the page:
 
 * Supertonic needs the `AIVTUBER_TTS_SIDECAR*` lines and `AIVTUBER_TTS_ENDPOINT` (a setup-written env file has them).
 * The chibi voices need `AIVTUBER_CHIBI_MODEL_DIR` with the pinned files (<<chibi-voice>>); `AIVTUBER_TTS_BACKEND=chibi` is only needed to start on chibi. So a Supertonic install gains them with one line, after putting the files there.

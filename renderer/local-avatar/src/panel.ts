@@ -97,6 +97,9 @@ import {
   tuningPatch,
   voiceView,
   localVoiceView,
+  voiceEngineView,
+  engineOf,
+  type VoiceEngine,
 } from "./panel-core";
 
 const POLL_MS = 1000;
@@ -1228,9 +1231,10 @@ function renderVoice(): void {
   $<HTMLButtonElement>("voice-key-remove").disabled = !voice.key.set || connectionLost;
   $<HTMLButtonElement>("voice-key-save").disabled = connectionLost;
   $<HTMLButtonElement>("voice-enable").disabled = selected === null || !view.canEnable || connectionLost;
-  $<HTMLButtonElement>("voice-local").disabled = voice.backend === "local" || connectionLost;
+  $("voice-local").hidden = voice.backend === "local";
+  $<HTMLButtonElement>("voice-local").disabled = connectionLost;
   $<HTMLButtonElement>("voice-preview").disabled = connectionLost;
-  renderLocalVoices();
+  renderVoiceEngine();
   for (const key of TUNING_KEYS) {
     const input = $<HTMLInputElement>(`tune-${key}`);
     if (document.activeElement !== input) input.value = String(voice.tuning[key]);
@@ -1242,21 +1246,59 @@ function renderVoice(): void {
   }
 }
 
+/** The engine picked in the page; `null` follows the voice in use. */
+let pickedEngine: VoiceEngine | null = null;
+let enginesShown = "";
+
+/** The engine choice comes first; only its details are shown below. */
+function renderVoiceEngine(): void {
+  const view = voiceEngineView(state, pickedEngine);
+  if (view === null) return;
+  const shown = JSON.stringify(view.engines);
+  if (shown !== enginesShown) {
+    enginesShown = shown;
+    const focused = document.activeElement?.getAttribute("name") === "voice-engine";
+    $("voice-engines").replaceChildren(
+      ...view.engines.map((e) => {
+        const label = document.createElement("label");
+        label.className = "check";
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = "voice-engine";
+        radio.checked = e.selected;
+        radio.addEventListener("change", () => {
+          pickedEngine = e.id;
+          renderVoiceEngine();
+        });
+        label.append(radio, ` ${e.label}`);
+        return label;
+      }),
+    );
+    if (focused) document.querySelector<HTMLInputElement>('input[name="voice-engine"]:checked')?.focus();
+  }
+  $("voice-aivis-box").hidden = view.shown !== "aivis";
+  $("voice-local-only").hidden = view.shown !== "local";
+  renderLocalVoices(view.shown);
+}
+
 /** The local voice list (#625). Rebuilt only when what it shows changes, so
  * a poll does not steal the keyboard focus. */
 let localVoicesShown = "";
-function renderLocalVoices(): void {
+function renderLocalVoices(engine: VoiceEngine): void {
   const view = localVoiceView(state);
-  $("voice-local-box").hidden = view === null;
-  if (view === null) return;
+  $("voice-local-box").hidden = view === null || engine === "aivis";
+  if (view === null) {
+    $("voice-local-state").textContent = "";
+    return;
+  }
   const note = $("voice-local-state");
   note.textContent = view.status;
   note.className = view.health === "warn" ? "error" : "";
-  const shown = JSON.stringify([view.voices, view.readers, connectionLost]);
+  const shown = JSON.stringify([view.voices, view.readers, engine, connectionLost]);
   if (shown === localVoicesShown) return;
   localVoicesShown = shown;
   $("voice-local-list").replaceChildren(
-    ...view.voices.map((v) => {
+    ...view.voices.filter((v) => engineOf(v.id) === engine).map((v) => {
       const label = document.createElement("label");
       label.className = "check";
       const radio = document.createElement("input");
@@ -1269,7 +1311,8 @@ function renderLocalVoices(): void {
       return label;
     }),
   );
-  $("voice-reader-row").hidden = view.readers === null;
+  $("voice-reader-row").hidden = engine !== "chibi" || view.readers === null;
+  $("voice-reader-hint").hidden = engine !== "chibi" || view.readers !== null;
   const select = $<HTMLSelectElement>("voice-reader");
   select.replaceChildren(
     ...(view.readers ?? []).map((r) => {

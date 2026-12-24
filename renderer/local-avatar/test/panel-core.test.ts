@@ -135,6 +135,7 @@ import {
   MAX_VOICE_INPUT_REASON_CHARS,
   voiceView,
   localVoiceView,
+  voiceEngineView,
   conversation,
   conversationLog,
   voiceEntries,
@@ -545,6 +546,25 @@ describe("voice state", () => {
       expect(state.backend).toBe("local");
       expect(state.local).toBeUndefined();
     }
+  });
+
+  test("the voice engine is picked before the voice, following the one in use", () => {
+    const local = { active: "chibi-mio", reader: "yomi", loading: null, voices: [], readers: [], error: null };
+    const state = (over: object) => ({ status: { voice: parseVoiceState(voice(over))! } }) as never;
+    const followed = voiceEngineView(state({ local }), null)!;
+    expect(followed.engines.map((e) => e.id)).toEqual(["supertonic", "chibi", "aivis"]);
+    expect(followed.shown).toBe("chibi");
+    expect(followed.engines[1]!.label).toBe("chibi(使用中)");
+    // Picking only changes what is shown, not what is marked as in use.
+    const picked = voiceEngineView(state({ local }), "aivis")!;
+    expect(picked.shown).toBe("aivis");
+    expect(picked.engines[1]!.label).toBe("chibi(使用中)");
+    expect(voiceEngineView(state({ local, backend: "aivis" }), null)!.shown).toBe("aivis");
+    // Without local switching there is one local entry, and a stale pick is ignored.
+    const plain = voiceEngineView(state({}), "chibi")!;
+    expect(plain.engines.map((e) => e.id)).toEqual(["local", "aivis"]);
+    expect(plain.shown).toBe("local");
+    expect(voiceEngineView(null, null)).toBeNull();
   });
 
   test("parseVoiceState accepts exactly the documented shape", () => {
