@@ -245,6 +245,13 @@ let logFollowing = true;
 /** The first element of every line and reply on screen, oldest first. */
 let logMarks: { key: string; el: HTMLElement }[] = [];
 
+/** Equal lines cannot be told apart, so they are no anchor. */
+function uniqueMarks(): { key: string; el: HTMLElement }[] {
+  const times = new Map<string, number>();
+  for (const { key } of logMarks) times.set(key, (times.get(key) ?? 0) + 1);
+  return logMarks.filter(({ key }) => times.get(key) === 1);
+}
+
 function renderLog(): void {
   const now = Date.now();
   const voice = voiceEntries(state, (seq) => firstSeen(voiceSeen, seq, now));
@@ -256,7 +263,9 @@ function renderLog(): void {
   const log = $("chat-log");
   // Old lines drop out at the top, so a reader is kept at the line they see, not at a scroll offset.
   const top = log.scrollTop;
-  const seen = logMarks.filter(({ el }) => el.offsetTop + el.offsetHeight > top).map(({ key, el }) => ({ key, offset: el.offsetTop - top }));
+  // The first line on screen comes first, then later ones, then the nearest one above.
+  const marks = uniqueMarks().map(({ key, el }) => ({ key, offset: el.offsetTop - top, below: el.offsetTop + el.offsetHeight > top }));
+  const seen = [...marks.filter((m) => m.below), ...marks.filter((m) => !m.below).reverse()];
   const known = new Set(logMarks.map(({ key }) => key));
   logMarks = [];
   log.replaceChildren();
@@ -307,7 +316,7 @@ function renderLog(): void {
     log.scrollTop = log.scrollHeight;
     return;
   }
-  const placed = new Map(logMarks.map(({ key, el }) => [key, el]));
+  const placed = new Map(uniqueMarks().map(({ key, el }) => [key, el]));
   const anchor = seen.find(({ key }) => placed.has(key));
   log.scrollTop = anchor === undefined ? top : placed.get(anchor.key)!.offsetTop - anchor.offset;
   if (logMarks.some(({ key }) => !known.has(key))) $("chat-latest").hidden = false;
@@ -605,7 +614,9 @@ function renderPersona(): void {
 }
 
 async function loadPersona(): Promise<void> {
+  if (personaBusy) return;
   personaBusy = true;
+  renderPersona();
   // The answer replaces the text, so nothing can be typed until it is here.
   $<HTMLTextAreaElement>("persona-text").readOnly = true;
   const out = $("persona-result");
@@ -735,7 +746,9 @@ async function speakTopic(index: number): Promise<void> {
 }
 
 async function loadTopics(): Promise<void> {
+  if (topicsBusy) return;
   topicsBusy = true;
+  renderTopics();
   // The answer replaces the text, so nothing can be typed until it is here.
   $<HTMLTextAreaElement>("topics-text").readOnly = true;
   const out = $("topics-result");
@@ -933,7 +946,9 @@ function buildMemoryRows(focus: "claim" | { chip: number } | null = null): void 
 }
 
 async function loadMemory(): Promise<void> {
+  if (memoryBusy) return;
   memoryBusy = true;
+  renderMemory();
   // The answer replaces the entries, so none can be edited until it is here.
   $("memory-list").inert = true;
   const out = $("memory-result");
@@ -1807,7 +1822,7 @@ async function shutdownApp(): Promise<void> {
 window.addEventListener("hashchange", () => {
   if (!shouldReloadForHash(location.hash)) return;
   const unsaved = unsavedEditors();
-  if (unsaved.length > 0 && !window.confirm(reloadConfirmText(unsaved))) {
+  if (!leaveAccepted && unsaved.length > 0 && !window.confirm(reloadConfirmText(unsaved))) {
     // Staying: the new secret must not remain in the address bar.
     history.replaceState(null, "", location.pathname);
     return;
