@@ -10,9 +10,14 @@
 </head>
 <body>
 <main>
-  <header>
+  <header id="page-header">
     <h1>aivtuber 操作パネル</h1>
     <p id="connection" role="status" class="conn">接続しています…</p>
+    <p id="control-result" role="status"></p>
+    <div class="emergency" role="group" aria-label="緊急操作">
+      <button id="stop" type="button" class="danger" title="いま話している声と、これから話す予定をすべて止めます">緊急停止</button>
+      <button id="mute" type="button" class="danger" title="声を出さなくします。アプリを再起動するまで解除できません">ミュート</button>
+    </div>
   </header>
 
   <p id="avatar-cta-wrap" class="cta-wrap" hidden>
@@ -20,35 +25,46 @@
     <span class="hint">最初にアバター画面を開いてください。開くと、応答に合わせてアバターが動きます。</span>
   </p>
 
-  <section id="obs-url" class="card" aria-labelledby="h-obs" hidden>
-    <h2 id="h-obs">OBS 用のアバター URL</h2>
+  <section id="obs-url" class="card obs" aria-labelledby="h-obs" hidden>
     <div class="buttons wrap">
+      <h2 id="h-obs">OBS に映す</h2>
       <button id="obs-url-copy" type="button">OBS 用の URL をコピー</button>
       <a id="obs-framing-link" target="_blank" rel="noopener noreferrer">構図を調整</a>
       <span id="obs-url-state" role="status"></span>
     </div>
     <input id="obs-url-field" type="text" readonly hidden spellcheck="false" autocomplete="off" aria-label="OBS 用のアバター URL">
-    <p class="hint">OBS の「ブラウザ」ソースの URL 欄に貼り付けます。幅と高さは配信のキャンバスに合わせ(例 1920 x 1080)、「非表示のときにソースをシャットダウン」はオフにしてください。OBS を使うときは、他のタブで開いている配信用のアバター画面を閉じてください。構図調整のプレビューは同時に開けます。URL には起動ごとの合言葉が含まれます。他人に見せないでください。</p>
+    <p class="hint">URL には起動ごとの合言葉が含まれます。他人に見せないでください。</p>
+    <details>
+      <summary>OBS での設定方法</summary>
+      <ol class="hint">
+        <li>OBS の「ブラウザ」ソースの URL 欄に貼り付けます。</li>
+        <li>幅と高さを配信のキャンバスに合わせます(例 1920 x 1080)。</li>
+        <li>「非表示のときにソースをシャットダウン」をオフにします。</li>
+        <li>他のタブで開いている配信用のアバター画面を閉じます(構図調整のプレビューは同時に開けます)。</li>
+      </ol>
+    </details>
   </section>
 
 <div class="layout">
+  <section aria-labelledby="h-chat" class="chat">
+    <h2 id="h-chat"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.2-4.3A8 8 0 1 1 21 12z"/></svg>話しかける</h2>
+    <p class="sub">AI VTuber に話しかけます。返事はここに表示されます</p>
+    <div class="log-wrap">
+      <div id="chat-log" class="log" role="log" aria-label="会話" tabindex="0"></div>
+      <button id="chat-latest" type="button" hidden>↓ 新しい会話を見る</button>
+    </div>
+    <div class="composer">
+    <textarea id="chat-input" rows="3" maxlength="500" placeholder="ここに入力(Ctrl+Enterで送信)" aria-label="話しかける内容"></textarea>
+    <div class="buttons"><button id="send" type="button" class="primary">送信</button></div>
+    </div>
+    <p id="chat-error" class="error" role="alert"></p>
+  </section>
+
 <div class="side">
   <section aria-labelledby="h-status">
     <h2 id="h-status"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>状態</h2>
     <div id="status" class="rows"></div>
     <p><a id="avatar-link" href="about:blank" target="_blank" rel="noopener noreferrer" hidden>アバター画面を開く</a></p>
-  </section>
-
-  <section aria-labelledby="h-control" class="emergency">
-    <h2 id="h-control"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17.5v.01"/></svg>緊急操作</h2>
-    <div class="buttons">
-      <button id="stop" type="button" class="danger">緊急停止</button>
-      <button id="mute" type="button" class="danger">ミュート</button>
-    </div>
-    <div class="buttons quit">
-      <button id="shutdown" type="button" class="danger-outline">アプリを終了</button>
-    </div>
-    <p id="control-result" role="status"></p>
   </section>
 
   <section id="voice-input-section" aria-labelledby="h-voice-input" hidden>
@@ -60,18 +76,21 @@
     </div>
     <p id="voice-input-explanation" class="hint"></p>
     <p id="voice-input-cloud" class="hint cloud" hidden></p>
-    <p id="voice-input-device-line"></p>
-    <label class="field" for="voice-input-device">マイクを選ぶ
-      <select id="voice-input-device"></select>
-    </label>
-    <label class="check"><input id="voice-input-headset" type="checkbox"> <span id="voice-input-headset-label"></span></label>
-    <p id="voice-input-headset-hint" class="hint"></p>
-    <p id="voice-input-dropped" class="hint" hidden></p>
     <div class="buttons wrap">
       <button id="voice-input-on" type="button">オンにする</button>
       <button id="voice-input-off" type="button">オフにする</button>
     </div>
     <p id="voice-input-result" role="status"></p>
+    <p id="voice-input-device-line"></p>
+    <details id="voice-input-mic">
+      <summary>マイクの設定</summary>
+    <label class="field" for="voice-input-device">マイクを選ぶ
+      <select id="voice-input-device"></select>
+    </label>
+    <label class="check"><input id="voice-input-headset" type="checkbox"> <span id="voice-input-headset-label"></span></label>
+    <p id="voice-input-headset-hint" class="hint"></p>
+    </details>
+    <p id="voice-input-dropped" class="hint" hidden></p>
   </section>
 
   <section id="initiative-section" aria-labelledby="h-initiative" hidden>
@@ -80,88 +99,59 @@
     <p id="initiative-hint" class="hint"></p>
     <p id="initiative-summary" class="hint"></p>
     <p id="initiative-result" role="status"></p>
-  </section>
-
-  <section id="topics-section" aria-labelledby="h-topics" hidden>
-    <h2 id="h-topics"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>雑談ネタ</h2>
-    <p id="topics-explanation" class="hint"></p>
-    <p id="topics-cloud" class="hint cloud" hidden></p>
-    <p id="topics-memory-only" class="hint" hidden></p>
-    <textarea id="topics-text" rows="8" spellcheck="false" aria-label="雑談ネタ(1行に1つ)" aria-describedby="topics-counter"></textarea>
-    <p id="topics-counter" class="hint" role="status"></p>
-    <p id="topics-summary" class="hint"></p>
-    <div class="buttons wrap">
-      <button id="topics-save" type="button">保存</button>
-      <button id="topics-reload" type="button">読み込み直す</button>
+    <div id="topics-speak" hidden>
+      <h3>すぐに話してもらう</h3>
+      <ul id="topics-saved" class="topic-list" aria-label="保存した雑談ネタ"></ul>
+      <p id="topics-speak-result" role="status"></p>
     </div>
-    <ul id="topics-saved" class="hint" aria-label="保存した雑談ネタ"></ul>
-    <p id="topics-result" role="status"></p>
   </section>
 
-  <section id="session-log-section" aria-labelledby="h-session-log" hidden>
-    <h2 id="h-session-log"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/></svg>配信ログ</h2>
-    <label class="check"><input id="session-log-toggle" type="checkbox"> <span id="session-log-label"></span></label>
-    <p id="session-log-hint" class="hint"></p>
-    <p id="session-log-summary" class="hint"></p>
-    <p id="session-log-warning" class="hint" role="alert"></p>
-    <button id="session-log-delete" type="button">保存した配信ログをすべて削除</button>
-    <p id="session-log-result" role="status"></p>
-  </section>
-
-  <section id="persona-section" aria-labelledby="h-persona" hidden>
-    <h2 id="h-persona"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>キャラクター設定</h2>
-    <p id="persona-explanation" class="hint"></p>
-    <p id="persona-cloud" class="hint cloud" hidden></p>
-    <p id="persona-memory-only" class="hint" hidden></p>
-    <textarea id="persona-text" rows="10" spellcheck="false" aria-label="キャラクター設定(名前・一人称・口調など)" aria-describedby="persona-counter"></textarea>
-    <p id="persona-counter" class="hint" role="status"></p>
-    <div class="buttons wrap">
-      <button id="persona-save" type="button">保存</button>
-      <button id="persona-reload" type="button">読み込み直す</button>
-    </div>
-    <p id="persona-result" role="status"></p>
-  </section>
-
-  <section id="memory-section" aria-labelledby="h-memory" hidden>
-    <h2 id="h-memory"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>記憶</h2>
-    <p id="memory-explanation" class="hint"></p>
-    <p id="memory-cloud" class="hint cloud" hidden></p>
-    <p id="memory-memory-only" class="hint" hidden></p>
-    <ul id="memory-list" class="seed-list"></ul>
-    <p id="memory-count" class="hint" role="status"></p>
-    <div class="buttons wrap">
-      <button id="memory-add" type="button">項目を追加</button>
-      <button id="memory-save" type="button">保存</button>
-      <button id="memory-reload" type="button">読み込み直す</button>
-    </div>
-    <p id="memory-result" role="status"></p>
-  </section>
+  <div class="quit"><button id="shutdown" type="button" class="danger-outline">アプリを終了</button></div>
 </div>
 
-  <section aria-labelledby="h-chat" class="chat">
-    <h2 id="h-chat"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.2-4.3A8 8 0 1 1 21 12z"/></svg>話しかける</h2>
-    <p class="sub">AI VTuber に話しかけます。返事はここに表示されます</p>
-    <div id="chat-log" class="log" aria-live="polite"></div>
-    <div class="composer">
-    <textarea id="chat-input" rows="3" maxlength="500" placeholder="ここに入力(Ctrl+Enterで送信)" aria-label="話しかける内容"></textarea>
-    <div class="buttons"><button id="send" type="button" class="primary">送信</button></div>
-    </div>
-    <p id="chat-error" class="error" role="alert"></p>
-  </section>
 
 <div class="settings">
 
-  <details id="model-section" class="card" hidden>
-    <summary><h2 id="h-model"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>応答モデル</h2><span class="sub">応答に使うモデルを選びます</span></summary>
-    <div class="buttons">
-      <select id="model-select" aria-label="応答に使うモデル"></select>
-      <button id="model-apply" type="button">切り替える</button>
+  <div class="group" role="group" aria-labelledby="g-stream">
+  <p id="g-stream" class="group-label">配信の準備</p>
+
+  <details id="ingress-section" class="card" hidden>
+    <summary><h2 id="h-ingress"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.2-4.3A8 8 0 1 1 21 12z"/></svg>配信チャット</h2><span class="sub" id="ingress-sub">Twitch / YouTube のコメント取り込みを設定します</span></summary>
+    <p class="hint">配信のコメントを読み取って返事をします。読み取り専用で、コメントの投稿や配信側の操作はしません。コメントは外部からの入力として扱われ、操作権限は持ちません。</p>
+    <p id="ingress-error" class="error" role="alert"></p>
+
+    <h3>Twitch</h3>
+    <p id="ingress-twitch-state" role="status"></p>
+    <div class="buttons wrap">
+      <input id="ingress-twitch-target" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="チャンネル名(例: somechannel)" aria-label="Twitchのチャンネル名">
+      <button id="ingress-twitch-connect" type="button">接続</button>
+      <button id="ingress-twitch-disconnect" type="button">切断</button>
     </div>
-    <p id="model-state" role="status"></p>
+    <p id="ingress-twitch-result" role="status"></p>
+
+    <h3>YouTube ライブ</h3>
+    <p class="hint">YouTube Data API のキーが必要です。キーはこのPCのファイルにだけ保存され、画面にもログにも表示されません。環境変数 YOUTUBE_API_KEY があればそちらが優先されます。</p>
+    <div class="buttons wrap">
+      <input id="ingress-key" type="password" autocomplete="off" spellcheck="false" maxlength="256" placeholder="APIキーを貼り付け" aria-label="YouTube Data API の APIキー">
+      <button id="ingress-key-save" type="button">保存</button>
+      <button id="ingress-key-remove" type="button">削除</button>
+    </div>
+    <p id="ingress-key-state" role="status"></p>
+    <p id="ingress-youtube-state" role="status"></p>
+    <div class="buttons wrap">
+      <input id="ingress-youtube-target" type="text" maxlength="256" autocomplete="off" spellcheck="false" placeholder="ライブ配信のURLか動画ID" aria-label="YouTube ライブ配信のURLか動画ID">
+      <button id="ingress-youtube-connect" type="button">接続</button>
+      <button id="ingress-youtube-disconnect" type="button">切断</button>
+    </div>
+    <p id="ingress-youtube-result" role="status"></p>
   </details>
+  </div>
+
+  <div class="group" role="group" aria-labelledby="g-character">
+  <p id="g-character" class="group-label">キャラクター</p>
 
   <details id="avatar-section" class="card" hidden>
-    <summary><h2 id="h-avatar"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>アバター</h2><span class="sub">表示するVRMモデルを選び、管理します</span></summary>
+    <summary><h2 id="h-avatar"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>アバター</h2><span class="sub" id="avatar-sub">表示するVRMモデルを選び、管理します</span></summary>
     <p id="avatar-summary" role="status"></p>
     <p id="avatar-credit" class="hint"></p>
     <p id="avatar-error" class="error" role="alert"></p>
@@ -198,14 +188,8 @@
     </details>
   </details>
 
-  <details id="usage-section" class="card" hidden>
-    <summary><h2 id="h-usage"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>応答の使用量</h2><span class="sub">今回の配信のトークン数と費用を確認します</span></summary>
-    <p id="usage-summary" role="status"></p>
-    <p id="usage-cap" role="status" hidden></p>
-  </details>
-
   <details id="voice-section" class="card" hidden>
-    <summary><h2 id="h-voice"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10v4M7 7v10M11 4v16M15 7v10M19 10v4"/></svg>声</h2><span class="sub">話し声(TTS)の声・APIキー・調整を設定します</span></summary>
+    <summary><h2 id="h-voice"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10v4M7 7v10M11 4v16M15 7v10M19 10v4"/></svg>声</h2><span class="sub" id="voice-sub">話し声(TTS)の声・APIキー・調整を設定します</span></summary>
     <p id="voice-summary" role="status"></p>
     <p id="voice-error" class="error" role="alert"></p>
 
@@ -292,36 +276,82 @@
     <p id="voice-result" role="status"></p>
   </details>
 
-  <details id="ingress-section" class="card" hidden>
-    <summary><h2 id="h-ingress"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.2-4.3A8 8 0 1 1 21 12z"/></svg>配信チャット</h2><span class="sub">Twitch / YouTube のコメント取り込みを設定します</span></summary>
-    <p class="hint">配信のコメントを読み取って返事をします。読み取り専用で、コメントの投稿や配信側の操作はしません。コメントは外部からの入力として扱われ、操作権限は持ちません。</p>
-    <p id="ingress-error" class="error" role="alert"></p>
-
-    <h3>Twitch</h3>
-    <p id="ingress-twitch-state" role="status"></p>
+  <details class="card" id="persona-section" hidden>
+    <summary><h2 id="h-persona"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>キャラクター設定</h2><span class="sub" id="persona-sub">名前・一人称・口調などを書きます</span></summary>
+    <p id="persona-explanation" class="hint"></p>
+    <p id="persona-cloud" class="hint cloud" hidden></p>
+    <p id="persona-memory-only" class="hint" hidden></p>
+    <textarea id="persona-text" rows="10" spellcheck="false" aria-label="キャラクター設定(名前・一人称・口調など)" aria-describedby="persona-counter"></textarea>
+    <p id="persona-counter" class="hint" role="status"></p>
+    <p id="persona-unsaved" class="unsaved" role="status" hidden>未保存の変更があります</p>
     <div class="buttons wrap">
-      <input id="ingress-twitch-target" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="チャンネル名(例: somechannel)" aria-label="Twitchのチャンネル名">
-      <button id="ingress-twitch-connect" type="button">接続</button>
-      <button id="ingress-twitch-disconnect" type="button">切断</button>
+      <button id="persona-save" type="button">保存</button>
+      <button id="persona-reload" type="button">読み込み直す</button>
     </div>
-    <p id="ingress-twitch-result" role="status"></p>
-
-    <h3>YouTube ライブ</h3>
-    <p class="hint">YouTube Data API のキーが必要です。キーはこのPCのファイルにだけ保存され、画面にもログにも表示されません。環境変数 YOUTUBE_API_KEY があればそちらが優先されます。</p>
-    <div class="buttons wrap">
-      <input id="ingress-key" type="password" autocomplete="off" spellcheck="false" maxlength="256" placeholder="APIキーを貼り付け" aria-label="YouTube Data API の APIキー">
-      <button id="ingress-key-save" type="button">保存</button>
-      <button id="ingress-key-remove" type="button">削除</button>
-    </div>
-    <p id="ingress-key-state" role="status"></p>
-    <p id="ingress-youtube-state" role="status"></p>
-    <div class="buttons wrap">
-      <input id="ingress-youtube-target" type="text" maxlength="256" autocomplete="off" spellcheck="false" placeholder="ライブ配信のURLか動画ID" aria-label="YouTube ライブ配信のURLか動画ID">
-      <button id="ingress-youtube-connect" type="button">接続</button>
-      <button id="ingress-youtube-disconnect" type="button">切断</button>
-    </div>
-    <p id="ingress-youtube-result" role="status"></p>
+    <p id="persona-result" role="status"></p>
   </details>
+
+  <details class="card" id="memory-section" hidden>
+    <summary><h2 id="h-memory"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>記憶</h2><span class="sub" id="memory-sub">配信者として覚えておくことを書きます</span></summary>
+    <p id="memory-explanation" class="hint"></p>
+    <p id="memory-cloud" class="hint cloud" hidden></p>
+    <p id="memory-memory-only" class="hint" hidden></p>
+    <ul id="memory-list" class="seed-list"></ul>
+    <p id="memory-count" class="hint" role="status"></p>
+    <p id="memory-unsaved" class="unsaved" role="status" hidden>未保存の変更があります</p>
+    <div class="buttons wrap">
+      <button id="memory-add" type="button">項目を追加</button>
+      <button id="memory-save" type="button">保存</button>
+      <button id="memory-reload" type="button">読み込み直す</button>
+    </div>
+    <p id="memory-result" role="status"></p>
+  </details>
+
+  <details class="card" id="topics-section" hidden>
+    <summary><h2 id="h-topics"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>雑談ネタ</h2><span class="sub" id="topics-sub">自分から話すときの話題を書きます</span></summary>
+    <p id="topics-explanation" class="hint"></p>
+    <p id="topics-cloud" class="hint cloud" hidden></p>
+    <p id="topics-memory-only" class="hint" hidden></p>
+    <textarea id="topics-text" rows="8" spellcheck="false" aria-label="雑談ネタ(1行に1つ)" aria-describedby="topics-counter"></textarea>
+    <p id="topics-counter" class="hint" role="status"></p>
+    <p id="topics-unsaved" class="unsaved" role="status" hidden>未保存の変更があります</p>
+    <p id="topics-summary" class="hint"></p>
+    <div class="buttons wrap">
+      <button id="topics-save" type="button">保存</button>
+      <button id="topics-reload" type="button">読み込み直す</button>
+    </div>
+    <p id="topics-result" role="status"></p>
+  </details>
+  </div>
+
+  <div class="group" role="group" aria-labelledby="g-system">
+  <p id="g-system" class="group-label">応答と記録</p>
+
+  <details id="model-section" class="card" hidden>
+    <summary><h2 id="h-model"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>応答モデル</h2><span class="sub" id="model-sub">応答に使うモデルを選びます</span></summary>
+    <div class="buttons">
+      <select id="model-select" aria-label="応答に使うモデル"></select>
+      <button id="model-apply" type="button">切り替える</button>
+    </div>
+    <p id="model-state" role="status"></p>
+  </details>
+
+  <details id="usage-section" class="card" hidden>
+    <summary><h2 id="h-usage"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>応答の使用量</h2><span class="sub" id="usage-sub">今回の配信のトークン数と費用を確認します</span></summary>
+    <p id="usage-summary" role="status"></p>
+    <p id="usage-cap" role="status" hidden></p>
+  </details>
+
+  <details class="card" id="session-log-section" hidden>
+    <summary><h2 id="h-session-log"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/></svg>配信ログ</h2><span class="sub" id="session-log-sub">会話をこのPCに保存します</span></summary>
+    <label class="check"><input id="session-log-toggle" type="checkbox"> <span id="session-log-label"></span></label>
+    <p id="session-log-hint" class="hint"></p>
+    <p id="session-log-summary" class="hint"></p>
+    <p id="session-log-warning" class="hint" role="alert"></p>
+    <button id="session-log-delete" type="button">保存した配信ログをすべて削除</button>
+    <p id="session-log-result" role="status"></p>
+  </details>
+  </div>
 
 </div>
 </div>

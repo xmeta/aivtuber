@@ -2761,3 +2761,73 @@ export function seedResultText(kind: "save" | "reload", ok: boolean, detail: unk
   const name = kind === "save" ? "保存" : "読み込み";
   return `${name}できませんでした${raw === "" ? ` (${status})` : `: ${raw}`}`;
 }
+
+// ---- page behaviour that needs no DOM ----
+
+/** The settings cards that show their current value while folded. */
+export type SettingsCard = "model" | "avatar" | "usage" | "voice" | "ingress" | "session-log";
+
+/**
+ * One short line per folded settings card, so the operator sees what is set
+ * without opening it. A card with no state is left out (its card is hidden).
+ */
+export function cardSummaries(state: PanelState | null): Partial<Record<SettingsCard, { text: string; health: Health }>> {
+  const out: Partial<Record<SettingsCard, { text: string; health: Health }>> = {};
+  const model = state?.status.thinking_model ?? null;
+  const modelShown = modelView(state);
+  if (model !== null && modelShown !== null) {
+    const suffix = model.state === "switching" ? "(切り替え中)" : model.state === "failed" ? "(切り替えに失敗)" : "";
+    out.model = { text: `${modelShown.selected}${suffix}`, health: modelShown.health };
+  }
+  const avatar = avatarView(state);
+  if (avatar !== null) {
+    const active = avatar.summary.replace(/^使用中: /, "");
+    out.avatar = avatar.pending === null ? { text: active, health: avatar.health } : { text: `${active}(確認待ちのモデルがあります)`, health: "warn" };
+  }
+  const usage = usageView(state);
+  if (usage !== null) out.usage = { text: usage.summary.replace(/^今回の配信: /, ""), health: usage.health };
+  const voice = state?.status.voice ?? null;
+  const voiceShown = voiceView(state);
+  if (voice !== null && voiceShown !== null) {
+    const name =
+      voice.backend === "aivis"
+        ? `Aivis Cloud${voice.model_name === null ? "" : `: ${voice.model_name}`}`
+        : voice.local === undefined
+          ? ENGINE_NAMES.local
+          : LOCAL_VOICE_NAMES[voice.local.active];
+    out.voice = { text: name, health: voice.local !== undefined && voice.local.error !== null ? "warn" : voiceShown.health };
+  }
+  const ingress = chatIngressView(state);
+  if (ingress !== null) {
+    const platforms = [ingress.twitch, ingress.youtube];
+    out.ingress = {
+      text: platforms.map((v) => `${v.label}: ${v.stateText}`).join(" / "),
+      health: platforms.some((v) => v.health === "warn") ? "warn" : "ok",
+    };
+  }
+  const log = sessionLogView(state);
+  if (log !== null) {
+    out["session-log"] = { text: log.checked ? "保存しています" : "保存していません", health: log.warning === "" ? "ok" : "warn" };
+  }
+  return out;
+}
+
+/** Distance from the end (px) that still counts as reading the newest line. */
+export const LOG_END_SLACK_PX = 24;
+
+/** Whether a scrolled log shows its end, so new lines should keep it there. */
+export function atLogEnd(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
+  return scrollHeight - clientHeight - scrollTop <= LOG_END_SLACK_PX;
+}
+
+export type EditorName = "キャラクター設定" | "記憶" | "雑談ネタ";
+
+/** Asked before "reload" throws away text that was not saved. */
+export function discardConfirmText(name: EditorName): string {
+  return `${name}に未保存の変更があります。読み込み直すと消えます。よろしいですか?`;
+}
+
+/** The quit question, naming the editors whose text would be lost. */
+export function shutdownConfirmText(unsaved: readonly EditorName[]): string {
+  return unsaved.length === 0 ? SHUTDOWN_CONFIRM_TEXT : `${unsaved.join("・")}に未保存の変更があり、終了すると消えます。\n${SHUTDOWN_CONFIRM_TEXT}`;
+}

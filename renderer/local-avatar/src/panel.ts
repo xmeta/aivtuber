@@ -18,7 +18,11 @@ import {
   type ConnectionKind,
   avatarLinkState,
   connectionText,
-  SHUTDOWN_CONFIRM_TEXT,
+  shutdownConfirmText,
+  discardConfirmText,
+  type EditorName,
+  cardSummaries,
+  atLogEnd,
   shutdownResultText,
   controlResultText,
   chatIngressView,
@@ -164,6 +168,7 @@ function openForAttention(): void {
     ["avatar-section", ["avatar-error", "avatar-mismatch"]],
     ["voice-section", ["voice-error"]],
     ["ingress-section", ["ingress-error"]],
+    ["session-log-section", ["session-log-warning"]],
   ];
   for (const [id, errors] of needs) {
     const section = $<HTMLDetailsElement>(id);
@@ -180,6 +185,7 @@ function render(): void {
   conn.textContent = connectionText(connection);
   conn.className = `conn ${connection.kind === "connected" ? "ok" : connection.kind === "connecting" || connection.kind === "reconnecting" || connection.kind === "http-error" ? "warn" : "bad"}`;
   const rows = $("status");
+  rows.classList.toggle("stale", connection.kind !== "connected");
   rows.replaceChildren();
   if (state !== null) {
     for (const row of statusRows(state)) {
@@ -218,6 +224,8 @@ function render(): void {
   $("avatar-cta-wrap").hidden = !needsAvatar;
   if (url !== null) cta.href = url;
   renderObsUrl(url);
+  renderCardSummaries();
+  $<HTMLButtonElement>("mute").textContent = state?.status.muted === true ? "ミュート中" : "ミュート";
   openForAttention();
   if (!focusedChat && connection.kind === "connected") {
     // First connected render: the chat box is the first thing a new user needs.
@@ -225,8 +233,34 @@ function render(): void {
     $("chat-input").focus();
   }
 
+  renderLog();
+}
+
+/** What the log shows now; it is rebuilt only when this changes, so a poll keeps
+ * a text selection and does not make a screen reader read everything again. */
+let logShown = "";
+
+function renderLog(): void {
+  const now = Date.now();
+  const voice = voiceEntries(state, (seq) => firstSeen(voiceSeen, seq, now));
+  const items = conversationLog(state, conversation(chat, voice), (id) => firstSeen(replySeen, id, now));
+  const notes = items.map((item) => (item.kind === "line" && item.replies.length === 0 ? (chatEndNote(state, item.entry.id) ?? item.entry.note) : null));
+  const shown = JSON.stringify([items, notes]);
+  if (shown === logShown) return;
   const log = $("chat-log");
+  // Follow the newest line, unless the operator has scrolled up to read.
+  const follow = atLogEnd(log.scrollTop, log.clientHeight, log.scrollHeight);
+  const top = log.scrollTop;
+  const first = logShown === "";
+  logShown = shown;
   log.replaceChildren();
+  if (items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "log-empty";
+    empty.textContent = "まだ会話はありません。下の欄から話しかけてみてください";
+    log.append(empty);
+    return;
+  }
   const meta = (who: Speaker, ms: number): HTMLElement => {
     const m = bubbleMeta(who, ms);
     const el = document.createElement("div");
@@ -238,34 +272,75 @@ function render(): void {
     el.append(label, time);
     return el;
   };
-  const now = Date.now();
-  const voice = voiceEntries(state, (seq) => firstSeen(voiceSeen, seq, now));
+  const block = (className: string, text: string): void => {
+    const el = document.createElement("div");
+    el.className = className;
+    el.textContent = text;
+    log.append(el);
+  };
   const reply = (who: Speaker, at: number, text: string): void => {
     log.append(meta(who, at));
-    const bubble = document.createElement("div");
-    bubble.className = "bubble reply";
-    bubble.textContent = text;
-    log.append(bubble);
+    block("bubble reply", text);
   };
-  for (const item of conversationLog(state, conversation(chat, voice), (id) => firstSeen(replySeen, id, now))) {
+  items.forEach((item, index) => {
     if (item.kind === "reply") {
       reply(item.speaker, item.at, item.text);
-      continue;
+      return;
     }
-    const { entry, replies } = item;
-    log.append(meta(entry.voice ? "voice" : "operator", entry.sentAt));
-    const mine = document.createElement("div");
-    mine.className = "bubble mine";
-    mine.textContent = entry.text;
-    log.append(mine);
-    if (replies.length === 0) {
-      const note = document.createElement("div");
-      note.className = "note";
-      note.textContent = chatEndNote(state, entry.id) ?? entry.note;
-      log.append(note);
-    }
-    for (const r of replies) reply("ai", r.at, r.text);
+    log.append(meta(item.entry.voice ? "voice" : "operator", item.entry.sentAt));
+    block("bubble mine", item.entry.text);
+    const note = notes[index];
+    if (note != null) block("note", note);
+    for (const r of item.replies) reply("ai", r.at, r.text);
+  });
+  if (follow || first) {
+    log.scrollTop = log.scrollHeight;
+  } else {
+    log.scrollTop = top;
+    $("chat-latest").hidden = false;
   }
+}
+
+function showLatest(): void {
+  const log = $("chat-log");
+  log.scrollTop = log.scrollHeight;
+  $("chat-latest").hidden = true;
+}
+
+/** The current value beside each folded card's title. */
+function renderCardSummaries(): void {
+  for (const [card, { text, health }] of Object.entries(cardSummaries(state))) {
+    const sub = $(`${card}-sub`);
+    sub.textContent = text;
+    sub.title = text;
+    sub.classList.toggle("warn", health === "warn");
+  }
+}
+
+// Unsaved text in the three editors: `null` until the host's copy is loaded.
+let personaBase: string | null = null;
+let topicsBase: string | null = null;
+let memoryBase: string | null = null;
+const memoryText = (): string => JSON.stringify(memoryEntries);
+
+function unsavedEditors(): EditorName[] {
+  const out: EditorName[] = [];
+  if (personaBase !== null && $<HTMLTextAreaElement>("persona-text").value !== personaBase) out.push("キャラクター設定");
+  if (memoryBase !== null && memoryText() !== memoryBase) out.push("記憶");
+  if (topicsBase !== null && $<HTMLTextAreaElement>("topics-text").value !== topicsBase) out.push("雑談ネタ");
+  return out;
+}
+
+/** Marks an editor with unsaved text on its save button, below the text and on its folded card. */
+function renderUnsaved(id: "persona" | "topics" | "memory", name: EditorName): void {
+  const unsaved = unsavedEditors().includes(name);
+  $(`${id}-unsaved`).hidden = !unsaved;
+  $(`${id}-save`).classList.toggle("primary", unsaved);
+  $(`${id}-section`).classList.toggle("unsaved-card", unsaved);
+}
+
+function confirmDiscard(name: EditorName): boolean {
+  return !unsavedEditors().includes(name) || window.confirm(discardConfirmText(name));
 }
 
 /** Voice input (#400): hidden unless the app composed live switching. Every
@@ -285,6 +360,10 @@ function renderVoiceInput(): void {
   // #396: the open device, the dropdown and the headset switch. Names are
   // host text (operator-local): textContent / option text only, never HTML.
   $("voice-input-device-line").textContent = view.deviceText;
+  // A microphone that failed is usually fixed by choosing another one.
+  const mic = $<HTMLDetailsElement>("voice-input-mic");
+  if (view.health === "warn" && !micOpened) mic.open = true;
+  micOpened = view.health === "warn";
   const select = $<HTMLSelectElement>("voice-input-device");
   const wanted = JSON.stringify([view.deviceOptions, view.deviceSelected]);
   if (select.dataset.shown !== wanted) {
@@ -318,6 +397,8 @@ function renderVoiceInput(): void {
 }
 
 let voiceInputBusy = false;
+/** The current failure already opened the microphone settings once. */
+let micOpened = false;
 
 let initiativeBusy = false;
 
@@ -501,6 +582,7 @@ function renderPersona(): void {
   counter.className = view.health === "warn" ? "error" : "hint";
   $<HTMLButtonElement>("persona-save").disabled = connectionLost || personaBusy || !view.canSave || !personaLoaded;
   $<HTMLButtonElement>("persona-reload").disabled = connectionLost || personaBusy;
+  renderUnsaved("persona", "キャラクター設定");
 }
 
 async function loadPersona(): Promise<void> {
@@ -512,6 +594,7 @@ async function loadPersona(): Promise<void> {
     const text = personaTextFrom(json);
     if (status === 200 && body.ok === true && text !== null) {
       $<HTMLTextAreaElement>("persona-text").value = text;
+      personaBase = $<HTMLTextAreaElement>("persona-text").value;
       personaLoaded = true;
       out.textContent = "";
     } else {
@@ -533,7 +616,9 @@ async function savePersona(): Promise<void> {
     const text = $<HTMLTextAreaElement>("persona-text").value;
     const { status, json } = await api("/api/persona/set", { method: "POST", body: JSON.stringify(personaSetBody(text)) });
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
-    out.textContent = personaResultText("save", status === 200 && body.ok === true, body.detail, status);
+    const saved = status === 200 && body.ok === true;
+    out.textContent = personaResultText("save", saved, body.detail, status);
+    if (saved) personaBase = text;
   } catch {
     out.textContent = "保存できませんでした(アプリに接続できません)";
   } finally {
@@ -580,29 +665,40 @@ function renderTopics(): void {
   renderSavedTopics();
   $<HTMLButtonElement>("topics-save").disabled = connectionLost || topicsBusy || !view.canSave || !topicsLoaded;
   $<HTMLButtonElement>("topics-reload").disabled = connectionLost || topicsBusy;
+  renderUnsaved("topics", "雑談ネタ");
 }
 
+let topicsShown = "";
+
+/** Rebuilt only when the saved list changes, so a poll keeps the keyboard focus. */
 function renderSavedTopics(): void {
   const list = $("topics-saved");
-  list.replaceChildren();
-  for (const row of topicSpeakRows(topicsSaved)) {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = TOPIC_SPEAK_LABEL;
-    button.disabled = connectionLost || topicSpeakBusy;
-    button.addEventListener("click", () => void speakTopic(row.index));
-    const label = document.createElement("span");
-    label.textContent = ` ${row.label} ${row.text}`;
-    item.append(button, label);
-    list.append(item);
+  $("topics-speak").hidden = topicsSaved.length === 0;
+  const shown = JSON.stringify(topicsSaved);
+  if (shown !== topicsShown) {
+    topicsShown = shown;
+    list.replaceChildren(
+      ...topicSpeakRows(topicsSaved).map((row) => {
+        const item = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = row.text;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = TOPIC_SPEAK_LABEL;
+        button.setAttribute("aria-label", `${TOPIC_SPEAK_LABEL}: ${row.text}`);
+        button.addEventListener("click", () => void speakTopic(row.index));
+        item.append(label, button);
+        return item;
+      }),
+    );
   }
+  for (const button of list.querySelectorAll("button")) button.disabled = connectionLost || topicSpeakBusy;
 }
 
 async function speakTopic(index: number): Promise<void> {
   topicSpeakBusy = true;
   renderSavedTopics();
-  const out = $("topics-result");
+  const out = $("topics-speak-result");
   try {
     const { status, json } = await api("/api/topics/speak", { method: "POST", body: JSON.stringify(topicSpeakBody(index)) });
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
@@ -625,6 +721,7 @@ async function loadTopics(): Promise<void> {
     const text = topicsTextFrom(json);
     if (status === 200 && body.ok === true && text !== null) {
       $<HTMLTextAreaElement>("topics-text").value = text;
+      topicsBase = $<HTMLTextAreaElement>("topics-text").value;
       topicsSaved = topicLines(text);
       topicsLoaded = true;
       out.textContent = "";
@@ -649,7 +746,10 @@ async function saveTopics(): Promise<void> {
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
     const saved = status === 200 && body.ok === true;
     out.textContent = topicsResultText("save", saved, body.detail, status);
-    if (saved) topicsSaved = topicLines(text);
+    if (saved) {
+      topicsSaved = topicLines(text);
+      topicsBase = text;
+    }
   } catch {
     out.textContent = "保存できませんでした(アプリに接続できません)";
   } finally {
@@ -714,6 +814,7 @@ function renderMemory(): void {
   $<HTMLButtonElement>("memory-add").disabled = connectionLost || memoryBusy || !memoryLoaded || !view.canAdd;
   $<HTMLButtonElement>("memory-save").disabled = connectionLost || memoryBusy || !memoryLoaded || !view.canSave;
   $<HTMLButtonElement>("memory-reload").disabled = connectionLost || memoryBusy;
+  renderUnsaved("memory", "記憶");
 }
 
 /** Rebuild the list from `memoryEntries` (after a load, add, delete, open or close).
@@ -816,6 +917,7 @@ async function loadMemory(): Promise<void> {
     if (status === 200 && body.ok === true && loaded !== null) {
       memoryDocument = { seed_id: loaded.seed_id, revision: loaded.revision };
       memoryEntries = loaded.entries;
+      memoryBase = memoryText();
       memoryOpen = null;
       memoryLoaded = true;
       buildMemoryRows();
@@ -835,13 +937,16 @@ async function saveMemory(): Promise<void> {
   memoryBusy = true;
   renderMemory();
   const out = $("memory-result");
+  const sent = memoryText();
   try {
     const { status, json } = await api("/api/memory-seed/set", {
       method: "POST",
       body: JSON.stringify(seedSetBody(memoryDocument, memoryEntries)),
     });
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
-    out.textContent = seedResultText("save", status === 200 && body.ok === true, body.detail, status);
+    const saved = status === 200 && body.ok === true;
+    out.textContent = seedResultText("save", saved, body.detail, status);
+    if (saved) memoryBase = sent;
   } catch {
     out.textContent = "保存できませんでした(アプリに接続できません)";
   } finally {
@@ -968,6 +1073,9 @@ async function copyObsUrl(): Promise<void> {
 
 $("obs-url-copy").addEventListener("click", () => void copyObsUrl());
 
+/** The model list is rebuilt only when it changes, so a poll keeps the keyboard focus. */
+let avatarModelsShown = "";
+
 function renderAvatar(): void {
   const view = avatarView(state);
   $("avatar-section").hidden = view === null;
@@ -1000,8 +1108,11 @@ function renderAvatar(): void {
   }
 
   const list = $("avatar-models");
-  list.replaceChildren();
-  for (const choice of view.choices) {
+  const shown = JSON.stringify([view.choices, state?.status.avatar_model?.local_models, connectionLost]);
+  const rebuild = shown !== avatarModelsShown;
+  avatarModelsShown = shown;
+  if (rebuild) list.replaceChildren();
+  for (const choice of rebuild ? view.choices : []) {
     const item = document.createElement("li");
     item.className = `model-row${choice.active ? " active" : ""}`;
     const label = document.createElement("span");
@@ -1569,10 +1680,14 @@ async function poll(): Promise<void> {
 }
 
 function setBusy(busy: boolean): void {
-  for (const id of ["send", "stop", "mute", "shutdown"]) $<HTMLButtonElement>(id).disabled = busy;
+  for (const id of ["stop", "mute", "shutdown"]) $<HTMLButtonElement>(id).disabled = busy;
+  $<HTMLButtonElement>("send").disabled = busy || sending;
 }
 
+let sending = false;
+
 async function send(): Promise<void> {
+  if (sending || connectionLost) return;
   const input = $<HTMLTextAreaElement>("chat-input");
   const checked = checkChat(input.value);
   if (!checked.ok) {
@@ -1580,20 +1695,25 @@ async function send(): Promise<void> {
     return;
   }
   $("chat-error").textContent = "";
-  setBusy(true);
+  // Only the send button: stop and mute stay usable while a line is in flight.
+  sending = true;
+  $<HTMLButtonElement>("send").disabled = true;
   try {
     const { status, json } = await api("/api/chat", { method: "POST", body: JSON.stringify({ text: checked.text }) });
     const body = (json ?? {}) as { ok?: boolean; detail?: string; id?: string | null };
     if (status === 200 && body.ok) {
       chat = pushChat(chat, { id: body.id ?? null, text: checked.text, sentAt: Date.now(), note: "返答を待っています…" });
       input.value = "";
+      renderLog();
+      showLatest();
     } else {
       $("chat-error").textContent = `送信できませんでした: ${body.detail ?? status}`;
     }
   } catch {
     $("chat-error").textContent = "送信できませんでした(アプリに接続できません)";
   } finally {
-    setBusy(false);
+    sending = false;
+    $<HTMLButtonElement>("send").disabled = connectionLost;
     render();
   }
 }
@@ -1622,7 +1742,7 @@ async function control(action: "stop" | "mute"): Promise<void> {
  * shows the ended message and never polls or reconnects again.
  */
 async function shutdownApp(): Promise<void> {
-  if (!window.confirm(SHUTDOWN_CONFIRM_TEXT)) return;
+  if (!window.confirm(shutdownConfirmText(unsavedEditors()))) return;
   setBusy(true);
   $<HTMLButtonElement>("shutdown").disabled = true;
   try {
@@ -1655,6 +1775,21 @@ window.addEventListener("hashchange", () => {
   if (shouldReloadForHash(location.hash)) location.reload();
 });
 
+// Closing or reloading the tab would drop unsaved text: let the browser ask.
+window.addEventListener("beforeunload", (event) => {
+  if (unsavedEditors().length > 0) event.preventDefault();
+});
+
+// The header grows when a long message wraps; the side column sticks below it.
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--header-h", `${$("page-header").offsetHeight}px`);
+}).observe($("page-header"));
+
+$("chat-latest").addEventListener("click", showLatest);
+$("chat-log").addEventListener("scroll", () => {
+  const log = $("chat-log");
+  if (atLogEnd(log.scrollTop, log.clientHeight, log.scrollHeight)) $("chat-latest").hidden = true;
+});
 $("send").addEventListener("click", () => void send());
 $("chat-input").addEventListener("keydown", (event) => {
   const e = event as KeyboardEvent;
@@ -1696,10 +1831,14 @@ for (const key of TUNING_KEYS) {
 }
 $("persona-text").addEventListener("input", () => renderPersona());
 $("persona-save").addEventListener("click", () => void savePersona());
-$("persona-reload").addEventListener("click", () => void loadPersona());
+$("persona-reload").addEventListener("click", () => {
+  if (confirmDiscard("キャラクター設定")) void loadPersona();
+});
 $("topics-text").addEventListener("input", () => renderTopics());
 $("topics-save").addEventListener("click", () => void saveTopics());
-$("topics-reload").addEventListener("click", () => void loadTopics());
+$("topics-reload").addEventListener("click", () => {
+  if (confirmDiscard("雑談ネタ")) void loadTopics();
+});
 $("memory-add").addEventListener("click", () => {
   memoryEntries.push({ kind: "persona-fact", claim: "" });
   memoryOpen = seedOpenAfterAdd(memoryEntries.length);
@@ -1707,7 +1846,9 @@ $("memory-add").addEventListener("click", () => {
   renderMemory();
 });
 $("memory-save").addEventListener("click", () => void saveMemory());
-$("memory-reload").addEventListener("click", () => void loadMemory());
+$("memory-reload").addEventListener("click", () => {
+  if (confirmDiscard("記憶")) void loadMemory();
+});
 $<HTMLInputElement>("initiative-toggle").addEventListener(
   "change",
   (event) => void setInitiative((event.target as HTMLInputElement).checked),
