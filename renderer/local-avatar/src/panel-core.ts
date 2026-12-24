@@ -685,6 +685,38 @@ export function localVoiceView(state: PanelState | null): LocalVoiceView | null 
   };
 }
 
+/** What is picked first in the voice section; `local` stands in when the app
+ * cannot switch between the installed local voices. */
+export type VoiceEngine = "supertonic" | "chibi" | "local" | "aivis";
+
+const ENGINE_NAMES: Record<VoiceEngine, string> = {
+  supertonic: "Supertonic",
+  chibi: "chibi",
+  local: "このPCの声",
+  aivis: "Aivis Cloud",
+};
+
+export const engineOf = (id: LocalVoiceId): VoiceEngine => (id === "supertonic" ? "supertonic" : "chibi");
+
+export interface VoiceEngineView {
+  engines: { id: VoiceEngine; label: string; selected: boolean }[];
+  /** The engine whose details are shown: the picked one, else the one in use. */
+  shown: VoiceEngine;
+}
+
+export function voiceEngineView(state: PanelState | null, picked: VoiceEngine | null): VoiceEngineView | null {
+  const voice = state?.status.voice ?? null;
+  if (voice === null) return null;
+  const local = voice.local ?? null;
+  const ids: VoiceEngine[] = local === null ? ["local", "aivis"] : ["supertonic", "chibi", "aivis"];
+  const inUse: VoiceEngine = voice.backend === "aivis" ? "aivis" : local === null ? "local" : engineOf(local.active);
+  const shown = picked !== null && ids.includes(picked) ? picked : inUse;
+  return {
+    engines: ids.map((id) => ({ id, label: ENGINE_NAMES[id] + (id === inUse ? "(使用中)" : ""), selected: id === shown })),
+    shown,
+  };
+}
+
 export interface VoiceState {
   /** The local voices; absent when they cannot be switched. */
   local?: LocalVoiceState;

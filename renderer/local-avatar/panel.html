@@ -209,16 +209,23 @@
     <p id="voice-summary" role="status"></p>
     <p id="voice-error" class="error" role="alert"></p>
 
+    <h3>1. 声の種類を選ぶ</h3>
+    <div id="voice-engines" class="buttons wrap" role="radiogroup" aria-label="声の種類"></div>
+    <p class="hint">種類を選ぶだけでは切り替わりません。下で声を決めると切り替わります。</p>
+    <p id="voice-local-state" role="status"></p>
+    <h3>2. 声の詳細</h3>
+
+    <p id="voice-local-only" class="hint" hidden>使える声はこのPCの声だけです。</p>
     <div id="voice-local-box" hidden>
-      <h3>ローカルの声</h3>
       <div id="voice-local-list" role="radiogroup" aria-label="ローカルの声"></div>
       <label id="voice-reader-row" class="field" for="voice-reader" hidden>chibi の読み上げ方式
         <select id="voice-reader"></select>
       </label>
-      <p id="voice-local-state" role="status"></p>
+      <p id="voice-reader-hint" class="hint" hidden>声を選ぶと、読み上げ方式も選べます。</p>
       <p class="hint">すぐ流れる定型の反応音声は、どの声を選んでも Supertonic の声のままです。</p>
     </div>
 
+    <div id="voice-aivis-box" hidden>
     <h3>APIキー(Aivis Cloud)</h3>
     <p class="hint">キーはこのPCのファイルにだけ保存され、画面にもログにも表示されません。環境変数 AIVIS_API があればそちらが優先されます。</p>
     <div class="buttons wrap">
@@ -263,6 +270,7 @@
       <div class="buttons wrap">
         <button id="voice-enable" type="button" class="primary">この声を使う</button>
       </div>
+    </div>
     </div>
 
     <h3>声の調整(すぐ反映されます)</h3>
