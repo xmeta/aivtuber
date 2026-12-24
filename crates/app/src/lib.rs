@@ -14,6 +14,7 @@ mod face_settle;
 pub mod initiative;
 mod initiative_host;
 mod irodori_bridge;
+mod local_voices;
 mod memory_compare;
 mod memory_context;
 mod memory_eval;
@@ -96,6 +97,7 @@ pub use chibi_bridge::*;
 pub use deadline::*;
 pub use initiative_host::InitiativeStatus;
 pub use irodori_bridge::*;
+pub use local_voices::{LoadVoice, LoadedVoice, LocalChoice, LocalVoices, SupertonicVoice};
 pub use memory_compare::*;
 pub use memory_context::*;
 pub use memory_eval::*;
@@ -173,9 +175,9 @@ pub use thinking_warmup::{
 pub use tool_execution::*;
 pub use tts_sidecar::*;
 pub use voice_control::{
-    AIVIS_KEY_FILE_VAR, PreviewSlot, PreviewThinking, VOICE_SETTINGS_VAR, VoiceController,
-    VoiceEnvironment, VoiceKeyStatus, VoicePaths, VoiceStatus, is_valid_key, read_key_file,
-    read_voice_settings,
+    AIVIS_KEY_FILE_VAR, LocalOption, LocalVoiceStatus, PreviewSlot, PreviewThinking,
+    VOICE_SETTINGS_VAR, VoiceController, VoiceEnvironment, VoiceKeyStatus, VoicePaths, VoiceStatus,
+    is_valid_key, read_key_file, read_voice_settings,
 };
 pub use voice_turns::{
     VOICE_TURN_CAPACITY, VOICE_TURN_MAX_CHARS, VoiceTurn, VoiceTurnStatus, VoiceTurns,

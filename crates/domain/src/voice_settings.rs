@@ -164,6 +164,47 @@ impl VoiceTuning {
     }
 }
 
+/// The local voices an install can have files for (#625). A closed set: the
+/// operator names one, never a path; the directories come from the environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalVoice {
+    Supertonic,
+    ChibiYamato,
+    ChibiMio,
+}
+
+impl LocalVoice {
+    pub const ALL: [Self; 3] = [Self::Supertonic, Self::ChibiYamato, Self::ChibiMio];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Supertonic => "supertonic",
+            Self::ChibiYamato => "chibi-yamato",
+            Self::ChibiMio => "chibi-mio",
+        }
+    }
+}
+
+/// What reads the text for a chibi voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChibiReader {
+    Yomi,
+    Mecari,
+}
+
+impl ChibiReader {
+    pub const ALL: [Self; 2] = [Self::Yomi, Self::Mecari];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Yomi => "yomi",
+            Self::Mecari => "mecari",
+        }
+    }
+}
+
 /// What is chosen. Never holds a key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +224,12 @@ pub struct VoiceSettings {
     /// The credit line the model's licence asks for. Plain text.
     #[serde(default)]
     pub credit: Option<String>,
+    /// The local voice the operator chose; `None` means the one the
+    /// environment names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_voice: Option<LocalVoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chibi_reader: Option<ChibiReader>,
 }
 
 impl Default for VoiceSettings {
@@ -195,6 +242,8 @@ impl Default for VoiceSettings {
             style_id: None,
             tuning: VoiceTuning::default(),
             credit: None,
+            local_voice: None,
+            chibi_reader: None,
         }
     }
 }
@@ -318,6 +367,17 @@ impl VoiceSettings {
         if let Some(value) = patch.emotional_intensity {
             next.tuning.emotional_intensity = value;
         }
+        // Naming a local voice (or reader) selects the local backend.
+        if patch.backend == Some(VoiceBackend::Aivis)
+            && (patch.local_voice.is_some() || patch.chibi_reader.is_some())
+        {
+            return Err(VoiceSettingsError::Malformed);
+        }
+        if patch.local_voice.is_some() || patch.chibi_reader.is_some() {
+            next.backend = VoiceBackend::Local;
+            next.local_voice = patch.local_voice.or(next.local_voice);
+            next.chibi_reader = patch.chibi_reader.or(next.chibi_reader);
+        }
         if let Some(backend) = patch.backend {
             next.backend = backend;
         }
@@ -334,8 +394,16 @@ impl VoiceSettings {
     /// One short, text-free line for audit and logs: no credit line, no model
     /// name, never a key.
     pub fn audit_summary(&self) -> String {
+        let local = match (self.local_voice, self.chibi_reader) {
+            (None, None) => String::new(),
+            (voice, reader) => format!(
+                " local={} reader={}",
+                voice.map_or("-", LocalVoice::as_str),
+                reader.map_or("-", ChibiReader::as_str)
+            ),
+        };
         format!(
-            "backend={} model={} speaker={} style={} {}",
+            "backend={} model={} speaker={} style={} {}{local}",
             self.backend.as_str(),
             self.model_uuid.as_deref().unwrap_or("-"),
             self.speaker_uuid.as_deref().unwrap_or("-"),
@@ -383,6 +451,10 @@ pub struct VoicePatch {
     /// The operator confirmed that reply text will be sent to Aivis Cloud.
     #[serde(default)]
     pub confirm_egress: bool,
+    #[serde(default)]
+    pub local_voice: Option<LocalVoice>,
+    #[serde(default)]
+    pub chibi_reader: Option<ChibiReader>,
 }
 
 impl VoicePatch {
@@ -449,6 +521,41 @@ mod tests {
         patch(&format!(
             r#"{{"backend":"aivis","model_uuid":"{MODEL}","speaker_uuid":"{SPEAKER}","style_id":2,"credit":"AivisSpeech: まお","confirm_egress":true}}"#
         ))
+    }
+
+    #[test]
+    fn the_local_voice_is_a_closed_choice_and_old_files_still_parse() {
+        let old = br#"{"schema":"local-voice-settings/1","settings":{"backend":"local","model_uuid":null,"model_name":null,"speaker_uuid":null,"style_id":null,"tuning":{"speaking_rate":1.0,"pitch":0.0,"volume":1.0,"emotional_intensity":1.0},"credit":null}}"#;
+        let parsed = parse_voice_settings(old).expect("old file");
+        assert_eq!(parsed, VoiceSettings::default());
+        assert!(
+            !render_voice_settings(&parsed)
+                .unwrap()
+                .contains("local_voice")
+        );
+        let on = VoiceSettings::default().apply(&aivis_patch()).unwrap();
+        let chosen = on
+            .apply(&patch(
+                r#"{"local_voice":"chibi-mio","chibi_reader":"mecari"}"#,
+            ))
+            .unwrap();
+        assert_eq!(chosen.backend, VoiceBackend::Local);
+        assert_eq!(chosen.local_voice, Some(LocalVoice::ChibiMio));
+        assert_eq!(chosen.chibi_reader, Some(ChibiReader::Mecari));
+        let text = render_voice_settings(&chosen).unwrap();
+        assert_eq!(parse_voice_settings(text.as_bytes()), Some(chosen));
+        assert!(
+            on.apply(&patch(r#"{"backend":"aivis","local_voice":"chibi-mio"}"#))
+                .is_err()
+        );
+        for bad in [
+            r#"{"local_voice":"chibi"}"#,
+            r#"{"local_voice":"../models"}"#,
+            r#"{"chibi_reader":"other"}"#,
+            r#"{"model_dir":"/tmp"}"#,
+        ] {
+            assert!(VoicePatch::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

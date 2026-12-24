@@ -408,7 +408,8 @@ fn the_chibi_voice_downloads_the_reader_files_and_selects_them_in_the_env_file()
         env["AIVTUBER_CHIBI_MODEL_DIR"],
         o.assets.join("chibi").display().to_string()
     );
-    assert!(!env.contains_key("AIVTUBER_TTS_SIDECAR"));
+    // Supertonic stays configured: the panel can choose it (#625).
+    assert!(env.contains_key("AIVTUBER_TTS_SIDECAR"));
     // Supertonic is still fetched: starter audio and switching back.
     assert!(o.assets.join("supertonic/voice-dir/tts.json").is_file());
 

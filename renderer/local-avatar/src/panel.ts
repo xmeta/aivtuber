@@ -96,6 +96,7 @@ import {
   tokenFromHash,
   tuningPatch,
   voiceView,
+  localVoiceView,
 } from "./panel-core";
 
 const POLL_MS = 1000;
@@ -1229,6 +1230,7 @@ function renderVoice(): void {
   $<HTMLButtonElement>("voice-enable").disabled = selected === null || !view.canEnable || connectionLost;
   $<HTMLButtonElement>("voice-local").disabled = voice.backend === "local" || connectionLost;
   $<HTMLButtonElement>("voice-preview").disabled = connectionLost;
+  renderLocalVoices();
   for (const key of TUNING_KEYS) {
     const input = $<HTMLInputElement>(`tune-${key}`);
     if (document.activeElement !== input) input.value = String(voice.tuning[key]);
@@ -1238,6 +1240,53 @@ function renderVoice(): void {
   if (selected === null && voice.model_uuid !== null && voice.model_name !== null) {
     showChoicePlaceholder(voice.model_name);
   }
+}
+
+/** The local voice list (#625). Rebuilt only when what it shows changes, so
+ * a poll does not steal the keyboard focus. */
+let localVoicesShown = "";
+function renderLocalVoices(): void {
+  const view = localVoiceView(state);
+  $("voice-local-box").hidden = view === null;
+  if (view === null) return;
+  const note = $("voice-local-state");
+  note.textContent = view.status;
+  note.className = view.health === "warn" ? "error" : "";
+  const shown = JSON.stringify([view.voices, view.readers, connectionLost]);
+  if (shown === localVoicesShown) return;
+  localVoicesShown = shown;
+  $("voice-local-list").replaceChildren(
+    ...view.voices.map((v) => {
+      const label = document.createElement("label");
+      label.className = "check";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "voice-local";
+      radio.checked = v.checked;
+      radio.disabled = v.disabled || connectionLost;
+      radio.addEventListener("change", () => void selectLocalVoice({ local_voice: v.id }));
+      label.append(radio, ` ${v.label}`);
+      return label;
+    }),
+  );
+  $("voice-reader-row").hidden = view.readers === null;
+  const select = $<HTMLSelectElement>("voice-reader");
+  select.replaceChildren(
+    ...(view.readers ?? []).map((r) => {
+      const option = new Option(r.label, r.id, r.selected, r.selected);
+      option.disabled = r.disabled;
+      return option;
+    }),
+  );
+  select.disabled = connectionLost || (view.readers ?? []).every((r) => r.disabled);
+}
+
+async function selectLocalVoice(choice: { local_voice: string } | { chibi_reader: string }): Promise<void> {
+  // A refused change leaves the radio wrong: rebuild on the next state.
+  localVoicesShown = "";
+  await voicePost("/api/voice", { backend: "local", ...choice }, (detail) =>
+    detail.startsWith("loading") ? "声の切り替えを受け付けました" : "声を選びました。次の発話から反映されます",
+  );
 }
 
 function showChoicePlaceholder(name: string): void {
@@ -1581,6 +1630,7 @@ $("voice-next").addEventListener("click", () => void searchModels(lastSearch.pag
 $("voice-speaker").addEventListener("change", () => void liveStyleChange());
 $("voice-style").addEventListener("change", () => void liveStyleOnly());
 $("voice-enable").addEventListener("click", () => void enableAivis());
+$("voice-reader").addEventListener("change", () => void selectLocalVoice({ chibi_reader: $<HTMLSelectElement>("voice-reader").value }));
 $("voice-local").addEventListener("click", () => void voicePost("/api/voice", { backend: "local" }, () => "ローカルの声に戻しました。外部への送信は止まっています"));
 $("voice-preview").addEventListener("click", () => void voicePost("/api/voice/preview", {}, () => "試し読みを再生します"));
 $("voice-key-save").addEventListener("click", () => void saveKey());

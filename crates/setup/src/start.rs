@@ -533,9 +533,10 @@ const TTS_BACKEND_ENV: &str = "AIVTUBER_TTS_BACKEND";
 /// The app's in-process TTS backends (`AIVTUBER_TTS_BACKEND`, trimmed and
 /// lower-cased), as its bridges spell them: with one of these the app keeps
 /// the panel's voice settings off. `http` / `normalized-http` select no bridge,
-/// so the voice settings still apply there. Kept in step with the
+/// so the voice settings still apply there, as they do with `chibi`, which is
+/// one of the local voices they choose between (#625). Kept in step with the
 /// `is_*_backend_name` functions of crates/app/src/*_bridge.rs.
-const IN_PROCESS_BACKENDS: [&str; 9] = [
+const IN_PROCESS_BACKENDS: [&str; 8] = [
     "voicevox",
     "aivis-cloud",
     "aivis",
@@ -544,7 +545,6 @@ const IN_PROCESS_BACKENDS: [&str; 9] = [
     "speech-cpp",
     "speechcpp",
     "speech.cpp",
-    "chibi",
 ];
 
 /// Where the app keeps the voice choice and the API key (#360), layered under
@@ -1881,12 +1881,9 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert("AIVTUBER_TTS_BACKEND".to_owned(), " Speech.CPP ".to_owned());
         assert!(app_voice_env(&env_file, &env, &|_| None).is_empty());
-        let mut env = BTreeMap::new();
-        env.insert("AIVTUBER_TTS_BACKEND".to_owned(), "chibi".to_owned());
-        assert!(app_voice_env(&env_file, &env, &|_| None).is_empty());
-        // No bridge: blank, `http` and `normalized-http` keep the panel's voice
-        // settings, as the app does.
-        for value in [" ", "http", "Normalized-HTTP"] {
+        // No other backend: blank, `http`, `normalized-http` and `chibi` keep
+        // the panel's voice settings, as the app does.
+        for value in [" ", "http", "Normalized-HTTP", "chibi"] {
             let mut env = BTreeMap::new();
             env.insert("AIVTUBER_TTS_BACKEND".to_owned(), value.to_owned());
             assert_eq!(

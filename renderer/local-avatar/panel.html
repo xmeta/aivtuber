@@ -209,6 +209,16 @@
     <p id="voice-summary" role="status"></p>
     <p id="voice-error" class="error" role="alert"></p>
 
+    <div id="voice-local-box" hidden>
+      <h3>ローカルの声</h3>
+      <div id="voice-local-list" role="radiogroup" aria-label="ローカルの声"></div>
+      <label id="voice-reader-row" class="field" for="voice-reader" hidden>chibi の読み上げ方式
+        <select id="voice-reader"></select>
+      </label>
+      <p id="voice-local-state" role="status"></p>
+      <p class="hint">すぐ流れる定型の反応音声は、どの声を選んでも Supertonic の声のままです。</p>
+    </div>
+
     <h3>APIキー(Aivis Cloud)</h3>
     <p class="hint">キーはこのPCのファイルにだけ保存され、画面にもログにも表示されません。環境変数 AIVIS_API があればそちらが優先されます。</p>
     <div class="buttons wrap">
