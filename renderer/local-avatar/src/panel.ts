@@ -1695,11 +1695,16 @@ async function tick(): Promise<void> {
   await poll();
 }
 
+/** Quit was accepted: a request still in flight must not replace the ended message. */
+const ended = (): boolean => connection.kind === "ended";
+
 async function poll(): Promise<void> {
+  if (ended()) return;
   polling = true;
   lastPoll = Date.now();
   try {
     const { status, json } = await api("/api/state");
+    if (ended()) return;
     if (status === 401) {
       // The secret is per launch, so a 401 never heals: this page belongs to an
       // earlier run. Stop polling instead of filling the app log with refusals.
@@ -1719,6 +1724,7 @@ async function poll(): Promise<void> {
       connection = { kind: "http-error", status };
     }
   } catch {
+    if (ended()) return;
     connection = { kind: "reconnecting" };
   }
   polling = false;
@@ -1779,12 +1785,14 @@ async function control(action: "stop" | "mute"): Promise<void> {
   if (action === "mute") $<HTMLButtonElement>("mute").disabled = true;
   try {
     const { status, json } = await api(`/api/${action}`, { method: "POST", body: "{}" });
+    if (ended()) return;
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
     const shown = controlResultText(action, status === 200 && body.ok === true, body.detail, status);
     const out = $("control-result");
     out.textContent = shown.text;
     out.title = shown.raw;
   } catch {
+    if (ended()) return;
     $("control-result").textContent = "失敗しました(アプリに接続できません)";
     $("control-result").title = "";
   } finally {
@@ -1938,6 +1946,10 @@ $<HTMLInputElement>("voice-input-headset").addEventListener(
     void setVoiceInputChoice("/api/speech-input/duplex", voiceInputDuplexBody((event.target as HTMLInputElement).checked), "ヘッドセット設定"),
 );
 $("stop").addEventListener("click", () => void control("stop"));
+// A held Enter would send dozens of stops a second into the host's request limit.
+$("stop").addEventListener("keydown", (event) => {
+  if ((event as KeyboardEvent).repeat) event.preventDefault();
+});
 $("mute").addEventListener("click", () => void control("mute"));
 $("shutdown").addEventListener("click", () => void shutdownApp());
 
