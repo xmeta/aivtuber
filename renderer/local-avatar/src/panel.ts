@@ -1948,7 +1948,8 @@ $<HTMLInputElement>("voice-input-headset").addEventListener(
 $("stop").addEventListener("click", () => void control("stop"));
 // A held Enter would send dozens of stops a second into the host's request limit.
 $("stop").addEventListener("keydown", (event) => {
-  if ((event as KeyboardEvent).repeat) event.preventDefault();
+  const e = event as KeyboardEvent;
+  if (e.repeat && e.key === "Enter") e.preventDefault();
 });
 $("mute").addEventListener("click", () => void control("mute"));
 $("shutdown").addEventListener("click", () => void shutdownApp());
