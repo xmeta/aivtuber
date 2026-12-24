@@ -536,6 +536,10 @@ describe("voice state", () => {
     const loading = localVoiceView({ status: { voice: parseVoiceState({ ...voice(), local: { ...local, loading: "supertonic" } })! } } as never)!;
     expect(loading.status).toContain("読み込んでいます");
     expect(loading.voices.every((v) => v.disabled)).toBe(true);
+    // A stopped sidecar leaves Supertonic unchecked, so choosing it is a change.
+    const stopped = localVoiceView({ status: { voice: parseVoiceState({ ...voice(), local: { ...local, active: "supertonic", error: "sidecar_exited" } })! } } as never)!;
+    expect(stopped.voices.some((v) => v.checked)).toBe(false);
+    expect(stopped.status).toBe("Supertonic が停止しました。もう一度選ぶと起動し直します");
     for (const bad of [{ ...local, active: "/path" }, { ...local, voices: [{ id: "x", unavailable: null }] }, 3]) {
       const state = parseVoiceState({ ...voice(), local: bad })!;
       expect(state.backend).toBe("local");
