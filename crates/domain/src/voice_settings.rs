@@ -368,6 +368,11 @@ impl VoiceSettings {
             next.tuning.emotional_intensity = value;
         }
         // Naming a local voice (or reader) selects the local backend.
+        if patch.backend == Some(VoiceBackend::Aivis)
+            && (patch.local_voice.is_some() || patch.chibi_reader.is_some())
+        {
+            return Err(VoiceSettingsError::Malformed);
+        }
         if patch.local_voice.is_some() || patch.chibi_reader.is_some() {
             next.backend = VoiceBackend::Local;
             next.local_voice = patch.local_voice.or(next.local_voice);
@@ -539,6 +544,10 @@ mod tests {
         assert_eq!(chosen.chibi_reader, Some(ChibiReader::Mecari));
         let text = render_voice_settings(&chosen).unwrap();
         assert_eq!(parse_voice_settings(text.as_bytes()), Some(chosen));
+        assert!(
+            on.apply(&patch(r#"{"backend":"aivis","local_voice":"chibi-mio"}"#))
+                .is_err()
+        );
         for bad in [
             r#"{"local_voice":"chibi"}"#,
             r#"{"local_voice":"../models"}"#,

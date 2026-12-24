@@ -603,6 +603,7 @@ const LOCAL_REASONS: Record<string, string> = {
   load_failed: "読み込めませんでした",
   start_failed: "起動できませんでした",
   saved_unavailable: "前回選んだ声が使えないため、既定の声にしています",
+  sidecar_exited: "Supertonic が停止しました。もう一度選ぶと起動し直します",
 };
 
 const localReason = (code: string): string => (Object.hasOwn(LOCAL_REASONS, code) ? LOCAL_REASONS[code]! : "使えません");
@@ -659,7 +660,8 @@ export function localVoiceView(state: PanelState | null): LocalVoiceView | null 
     voices: local.voices.map((v) => ({
       id: v.id,
       label: LOCAL_VOICE_NAMES[v.id] + (v.unavailable === null ? "" : ` — 使えません: ${localReason(v.unavailable)}`),
-      checked: voice.backend === "local" && v.id === local.active,
+      // Unchecked when stopped, so choosing it again is a change.
+      checked: voice.backend === "local" && v.id === local.active && !(v.id === "supertonic" && local.error === "sidecar_exited"),
       disabled: busy || v.unavailable !== null,
     })),
     readers:
@@ -676,7 +678,7 @@ export function localVoiceView(state: PanelState | null): LocalVoiceView | null 
         ? `${LOCAL_VOICE_NAMES[local.loading]} を読み込んでいます…(終わるまで今の声で話します)`
         : local.error === null
           ? ""
-          : local.error === "saved_unavailable"
+          : local.error === "saved_unavailable" || local.error === "sidecar_exited"
             ? localReason(local.error)
             : `声を切り替えられませんでした: ${localReason(local.error)}(今の声のままです)`,
     health: local.error === null ? "ok" : "warn",

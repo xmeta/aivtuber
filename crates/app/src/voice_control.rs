@@ -624,6 +624,7 @@ impl VoiceController {
             if let Some(local) = &self.local {
                 local.sidecar_alive.store(false, Ordering::Release);
             }
+            self.local_error = Some("sidecar_exited");
             eprintln!("tts_sidecar: exited; choose Supertonic again to restart it");
         }
         let Some(pending) = &self.pending else {
@@ -720,7 +721,13 @@ impl VoiceController {
     /// outcome for the operator and the audit record: no key and no free text.
     pub fn apply(&mut self, patch_json: &str) -> Result<String, String> {
         let patch = VoicePatch::parse(patch_json).map_err(|e| format!("refused: {e}"))?;
-        if self.pending.is_some() {
+        // Only another voice waits for a load. Going back to local (which
+        // stops egress) and tuning never do.
+        if self.pending.is_some()
+            && (patch.local_voice.is_some()
+                || patch.chibi_reader.is_some()
+                || patch.backend == Some(VoiceBackend::Aivis))
+        {
             return Err("refused: a voice is still loading".to_owned());
         }
         let next = self
@@ -738,6 +745,11 @@ impl VoiceController {
             };
             // Choosing Supertonic by name also restarts a stopped sidecar.
             let restart = patch.local_voice == Some(LocalVoice::Supertonic) && self.sidecar_down();
+            if let Some(reader) = patch.chibi_reader
+                && let Some(reason) = local.reader_reason(reader)
+            {
+                return Err(format!("refused: that reader is not available ({reason})"));
+            }
             if self.needs_load(want) || restart {
                 if let Some(reason) = local.unavailable(want) {
                     return Err(format!("refused: that voice is not available ({reason})"));
@@ -1700,6 +1712,12 @@ mod tests {
         let error = c.apply(r#"{"chibi_reader":"mecari"}"#).unwrap_err();
         assert!(error.contains("missing_files"), "{error}");
         assert_eq!(c.status().local.unwrap().reader, ChibiReader::Yomi);
+        // Also while Supertonic speaks, where the reader alone loads nothing.
+        c.apply(r#"{"local_voice":"supertonic"}"#).unwrap();
+        wait_for_load(&mut c);
+        assert!(c.apply(r#"{"chibi_reader":"mecari"}"#).is_err());
+        c.apply(r#"{"local_voice":"chibi-mio"}"#).unwrap();
+        wait_for_load(&mut c);
         c.shutdown();
         wait_for_count(&fakes.freed, 2);
         let _ = std::fs::remove_dir_all(&root);
@@ -1810,6 +1828,41 @@ mod tests {
         assert!(c.status().local.unwrap().loading.is_none());
         assert_eq!(adapter.target().backend_name, "chibi-tts");
         assert!(bypass.load(Ordering::SeqCst), "not the sidecar");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn going_back_to_local_stops_egress_while_another_voice_is_still_loading() {
+        let root = scratch("local-egress");
+        let fakes = Fakes::default();
+        let api = FakeAivisCloud::start(FakeAivisBehaviour::default());
+        let (mut c, sidecar, _) = switchable(
+            &root,
+            &fakes,
+            LocalVoice::ChibiYamato,
+            &api.endpoint(),
+            VoiceSettings::default(),
+        );
+        let adapter = &sidecar.adapter;
+        c.apply(&aivis_patch()).unwrap();
+        let loading = fakes.load.lock().unwrap();
+        c.apply(r#"{"local_voice":"chibi-mio"}"#).unwrap();
+        // The pending request already asked for local; ask again while Aivis
+        // still speaks.
+        assert_eq!(c.status().backend, "aivis");
+        assert!(c.apply(r#"{"backend":"aivis"}"#).is_err());
+        c.apply(r#"{"backend":"local"}"#).unwrap();
+        assert_eq!(c.status().backend, "local");
+        assert_eq!(
+            adapter.target().model_alias.as_deref(),
+            Some("chibi-yamato")
+        );
+        speak(adapter, "ローカル").unwrap();
+        assert!(api.spoken_texts().is_empty());
+        drop(loading);
+        wait_for_load(&mut c);
+        assert_eq!(adapter.target().model_alias.as_deref(), Some("chibi-mio"));
+        assert_eq!(c.status().backend, "local");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
