@@ -7,6 +7,7 @@ import {
   cardSummaries,
   discardConfirmText,
   LOG_END_SLACK_PX,
+  reloadConfirmText,
   shutdownConfirmText,
   AVATAR_WARNING_TEXT,
   CHAT_PLATFORMS,
@@ -2319,6 +2320,12 @@ describe("folded settings cards", () => {
     expect(cardSummaries(chat({ state: "failed" })).ingress?.health).toBe("warn");
   });
 
+  test("memory and topics show how many are saved", () => {
+    const seed = { persisted: true, thinking_remote: false, entries: 3, content_hash: "x" };
+    expect(cardSummaries(withStatus({ memory_seed_editor: seed })).memory).toEqual({ text: "3 件", health: "ok" });
+    expect(cardSummaries(withInitiative(initiative({ topics: topicsState({ count: 2 }) }))).topics).toEqual({ text: "2 個", health: "ok" });
+  });
+
   test("the model card follows a switch", () => {
     const model = (over: Record<string, unknown>) =>
       cardSummaries(
@@ -2354,6 +2361,7 @@ describe("conversation log scrolling", () => {
 describe("unsaved text", () => {
   test("the questions name what would be lost", () => {
     expect(discardConfirmText("記憶")).toContain("記憶に未保存の変更");
+    expect(reloadConfirmText(["記憶"])).toContain("記憶に未保存の変更");
     expect(shutdownConfirmText([])).toBe(SHUTDOWN_CONFIRM_TEXT);
     const text = shutdownConfirmText(["キャラクター設定", "雑談ネタ"]);
     expect(text).toContain("キャラクター設定・雑談ネタ");

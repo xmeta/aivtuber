@@ -301,8 +301,11 @@ button.danger-outline:disabled { background: var(--surface-2); color: var(--text
 .topic-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: center; font-size: .85rem; overflow-wrap: anywhere; }
 .topic-list button { padding: var(--s1) var(--s3); font-size: .8rem; }
 
+textarea:read-only { opacity: .6; }
+
 /* Log helpers */
 .log-wrap { position: relative; }
+.log { overflow-anchor: none; }
 .log-empty { margin: auto; color: var(--text-muted); font-size: .88rem; text-align: center; }
 #chat-latest { position: absolute; bottom: var(--s3); left: 50%; transform: translateX(-50%); border-radius: 999px; box-shadow: var(--shadow); }
 

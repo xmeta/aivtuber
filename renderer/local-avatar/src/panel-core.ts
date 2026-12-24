@@ -2765,7 +2765,7 @@ export function seedResultText(kind: "save" | "reload", ok: boolean, detail: unk
 // ---- page behaviour that needs no DOM ----
 
 /** The settings cards that show their current value while folded. */
-export type SettingsCard = "model" | "avatar" | "usage" | "voice" | "ingress" | "session-log";
+export type SettingsCard = "model" | "avatar" | "usage" | "voice" | "ingress" | "session-log" | "memory" | "topics";
 
 /**
  * One short line per folded settings card, so the operator sees what is set
@@ -2805,6 +2805,10 @@ export function cardSummaries(state: PanelState | null): Partial<Record<Settings
       health: platforms.some((v) => v.health === "warn") ? "warn" : "ok",
     };
   }
+  const seed = state?.status.memory_seed_editor ?? null;
+  if (seed !== null) out.memory = { text: `${seed.entries} 件`, health: "ok" };
+  const topics = state?.status.initiative?.topics ?? null;
+  if (topics !== null) out.topics = { text: `${topics.count} 個`, health: "ok" };
   const log = sessionLogView(state);
   if (log !== null) {
     out["session-log"] = { text: log.checked ? "保存しています" : "保存していません", health: log.warning === "" ? "ok" : "warn" };
@@ -2825,6 +2829,11 @@ export type EditorName = "キャラクター設定" | "記憶" | "雑談ネタ";
 /** Asked before "reload" throws away text that was not saved. */
 export function discardConfirmText(name: EditorName): string {
   return `${name}に未保存の変更があります。読み込み直すと消えます。よろしいですか?`;
+}
+
+/** Asked when a new launch URL is pasted into this tab and the reload would drop text. */
+export function reloadConfirmText(unsaved: readonly EditorName[]): string {
+  return `${unsaved.join("・")}に未保存の変更があります。新しい URL で開き直すと消えます。よろしいですか?`;
 }
 
 /** The quit question, naming the editors whose text would be lost. */

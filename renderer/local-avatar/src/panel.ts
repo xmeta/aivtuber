@@ -20,6 +20,7 @@ import {
   connectionText,
   shutdownConfirmText,
   discardConfirmText,
+  reloadConfirmText,
   type EditorName,
   cardSummaries,
   atLogEnd,
@@ -239,6 +240,10 @@ function render(): void {
 /** What the log shows now; it is rebuilt only when this changes, so a poll keeps
  * a text selection and does not make a screen reader read everything again. */
 let logShown = "";
+/** The operator is reading the newest line, so new ones keep the log at its end. */
+let logFollowing = true;
+/** The first element of every line and reply on screen, oldest first. */
+let logMarks: { key: string; el: HTMLElement }[] = [];
 
 function renderLog(): void {
   const now = Date.now();
@@ -247,12 +252,13 @@ function renderLog(): void {
   const notes = items.map((item) => (item.kind === "line" && item.replies.length === 0 ? (chatEndNote(state, item.entry.id) ?? item.entry.note) : null));
   const shown = JSON.stringify([items, notes]);
   if (shown === logShown) return;
-  const log = $("chat-log");
-  // Follow the newest line, unless the operator has scrolled up to read.
-  const follow = atLogEnd(log.scrollTop, log.clientHeight, log.scrollHeight);
-  const top = log.scrollTop;
-  const first = logShown === "";
   logShown = shown;
+  const log = $("chat-log");
+  // Old lines drop out at the top, so a reader is kept at the line they see, not at a scroll offset.
+  const top = log.scrollTop;
+  const seen = logMarks.filter(({ el }) => el.offsetTop + el.offsetHeight > top).map(({ key, el }) => ({ key, offset: el.offsetTop - top }));
+  const known = new Set(logMarks.map(({ key }) => key));
+  logMarks = [];
   log.replaceChildren();
   if (items.length === 0) {
     const empty = document.createElement("p");
@@ -279,7 +285,9 @@ function renderLog(): void {
     log.append(el);
   };
   const reply = (who: Speaker, at: number, text: string): void => {
-    log.append(meta(who, at));
+    const head = meta(who, at);
+    logMarks.push({ key: JSON.stringify([who, at, text]), el: head });
+    log.append(head);
     block("bubble reply", text);
   };
   items.forEach((item, index) => {
@@ -287,24 +295,35 @@ function renderLog(): void {
       reply(item.speaker, item.at, item.text);
       return;
     }
-    log.append(meta(item.entry.voice ? "voice" : "operator", item.entry.sentAt));
+    const head = meta(item.entry.voice ? "voice" : "operator", item.entry.sentAt);
+    logMarks.push({ key: JSON.stringify(["line", item.at, item.entry.text]), el: head });
+    log.append(head);
     block("bubble mine", item.entry.text);
     const note = notes[index];
     if (note != null) block("note", note);
     for (const r of item.replies) reply("ai", r.at, r.text);
   });
-  if (follow || first) {
+  if (logFollowing) {
     log.scrollTop = log.scrollHeight;
-  } else {
-    log.scrollTop = top;
-    $("chat-latest").hidden = false;
+    return;
   }
+  const placed = new Map(logMarks.map(({ key, el }) => [key, el]));
+  const anchor = seen.find(({ key }) => placed.has(key));
+  log.scrollTop = anchor === undefined ? top : placed.get(anchor.key)!.offsetTop - anchor.offset;
+  if (logMarks.some(({ key }) => !known.has(key))) $("chat-latest").hidden = false;
 }
 
 function showLatest(): void {
   const log = $("chat-log");
+  logFollowing = true;
   log.scrollTop = log.scrollHeight;
   $("chat-latest").hidden = true;
+}
+
+function readLogPosition(): void {
+  const log = $("chat-log");
+  logFollowing = atLogEnd(log.scrollTop, log.clientHeight, log.scrollHeight);
+  if (logFollowing) $("chat-latest").hidden = true;
 }
 
 /** The current value beside each folded card's title. */
@@ -587,6 +606,8 @@ function renderPersona(): void {
 
 async function loadPersona(): Promise<void> {
   personaBusy = true;
+  // The answer replaces the text, so nothing can be typed until it is here.
+  $<HTMLTextAreaElement>("persona-text").readOnly = true;
   const out = $("persona-result");
   try {
     const { status, json } = await api("/api/persona/get", { method: "POST", body: JSON.stringify(personaGetBody()) });
@@ -603,6 +624,7 @@ async function loadPersona(): Promise<void> {
   } catch {
     out.textContent = "読み込めませんでした(アプリに接続できません)";
   } finally {
+    $<HTMLTextAreaElement>("persona-text").readOnly = !personaLoaded;
     personaBusy = false;
     renderPersona();
   }
@@ -714,6 +736,8 @@ async function speakTopic(index: number): Promise<void> {
 
 async function loadTopics(): Promise<void> {
   topicsBusy = true;
+  // The answer replaces the text, so nothing can be typed until it is here.
+  $<HTMLTextAreaElement>("topics-text").readOnly = true;
   const out = $("topics-result");
   try {
     const { status, json } = await api("/api/topics/get", { method: "POST", body: JSON.stringify(topicsGetBody()) });
@@ -731,6 +755,7 @@ async function loadTopics(): Promise<void> {
   } catch {
     out.textContent = "読み込めませんでした(アプリに接続できません)";
   } finally {
+    $<HTMLTextAreaElement>("topics-text").readOnly = !topicsLoaded;
     topicsBusy = false;
     renderTopics();
   }
@@ -909,6 +934,8 @@ function buildMemoryRows(focus: "claim" | { chip: number } | null = null): void 
 
 async function loadMemory(): Promise<void> {
   memoryBusy = true;
+  // The answer replaces the entries, so none can be edited until it is here.
+  $("memory-list").inert = true;
   const out = $("memory-result");
   try {
     const { status, json } = await api("/api/memory-seed/get", { method: "POST", body: JSON.stringify(seedGetBody()) });
@@ -928,6 +955,7 @@ async function loadMemory(): Promise<void> {
   } catch {
     out.textContent = "読み込めませんでした(アプリに接続できません)";
   } finally {
+    $("memory-list").inert = false;
     memoryBusy = false;
     renderMemory();
   }
@@ -1685,11 +1713,14 @@ function setBusy(busy: boolean): void {
 }
 
 let sending = false;
+/** The operator already agreed to lose unsaved text (quit, or a new launch URL). */
+let leaveAccepted = false;
 
 async function send(): Promise<void> {
   if (sending || connectionLost) return;
   const input = $<HTMLTextAreaElement>("chat-input");
-  const checked = checkChat(input.value);
+  const sent = input.value;
+  const checked = checkChat(sent);
   if (!checked.ok) {
     $("chat-error").textContent = checked.reason;
     return;
@@ -1703,7 +1734,8 @@ async function send(): Promise<void> {
     const body = (json ?? {}) as { ok?: boolean; detail?: string; id?: string | null };
     if (status === 200 && body.ok) {
       chat = pushChat(chat, { id: body.id ?? null, text: checked.text, sentAt: Date.now(), note: "返答を待っています…" });
-      input.value = "";
+      // Text typed while the line was on its way stays.
+      if (input.value === sent) input.value = "";
       renderLog();
       showLatest();
     } else {
@@ -1753,6 +1785,7 @@ async function shutdownApp(): Promise<void> {
     out.textContent = shown.text;
     out.title = shown.raw;
     if (shown.ended) {
+      leaveAccepted = true;
       clearInterval(pollTimer);
       connectionLost = true;
       connection = { kind: "ended" };
@@ -1772,12 +1805,20 @@ async function shutdownApp(): Promise<void> {
 // browser would not reload and the old in-memory secret would stay. Reload so the
 // one load path above reads the new token and scrubs the address bar again.
 window.addEventListener("hashchange", () => {
-  if (shouldReloadForHash(location.hash)) location.reload();
+  if (!shouldReloadForHash(location.hash)) return;
+  const unsaved = unsavedEditors();
+  if (unsaved.length > 0 && !window.confirm(reloadConfirmText(unsaved))) {
+    // Staying: the new secret must not remain in the address bar.
+    history.replaceState(null, "", location.pathname);
+    return;
+  }
+  leaveAccepted = true;
+  location.reload();
 });
 
 // Closing or reloading the tab would drop unsaved text: let the browser ask.
 window.addEventListener("beforeunload", (event) => {
-  if (unsavedEditors().length > 0) event.preventDefault();
+  if (!leaveAccepted && unsavedEditors().length > 0) event.preventDefault();
 });
 
 // The header grows when a long message wraps; the side column sticks below it.
@@ -1785,11 +1826,14 @@ new ResizeObserver(() => {
   document.documentElement.style.setProperty("--header-h", `${$("page-header").offsetHeight}px`);
 }).observe($("page-header"));
 
-$("chat-latest").addEventListener("click", showLatest);
-$("chat-log").addEventListener("scroll", () => {
-  const log = $("chat-log");
-  if (atLogEnd(log.scrollTop, log.clientHeight, log.scrollHeight)) $("chat-latest").hidden = true;
+$("chat-latest").addEventListener("click", () => {
+  showLatest();
+  // The button hides itself: keep the keyboard focus in the log.
+  $("chat-log").focus({ preventScroll: true });
 });
+$("chat-log").addEventListener("scroll", readLogPosition);
+// The log's height follows the window: a resize is not the operator scrolling up.
+new ResizeObserver(() => (logFollowing ? showLatest() : readLogPosition())).observe($("chat-log"));
 $("send").addEventListener("click", () => void send());
 $("chat-input").addEventListener("keydown", (event) => {
   const e = event as KeyboardEvent;
