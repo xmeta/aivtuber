@@ -367,6 +367,14 @@ function renderUnsaved(id: "persona" | "topics" | "memory", name: EditorName): v
   $(`${id}-section`).classList.toggle("unsaved-card", unsaved);
 }
 
+/** The button is disabled while loading, which drops the keyboard focus: give it back. */
+async function reloadEditor(buttonId: string, load: () => Promise<void>): Promise<void> {
+  const button = $<HTMLButtonElement>(buttonId);
+  const focused = document.activeElement === button;
+  await load();
+  if (focused && (document.activeElement === document.body || document.activeElement === null)) button.focus();
+}
+
 function confirmDiscard(name: EditorName): boolean {
   return !unsavedEditors().includes(name) || window.confirm(discardConfirmText(name));
 }
@@ -1697,7 +1705,7 @@ async function poll(): Promise<void> {
       // earlier run. Stop polling instead of filling the app log with refusals.
       clearInterval(pollTimer);
       connectionLost = true;
-      setBusy(true);
+      lockControls();
       connection = { kind: "lost" };
     } else if (status === 200) {
       const next = parseState(json);
@@ -1722,9 +1730,9 @@ async function poll(): Promise<void> {
   render();
 }
 
-function setBusy(busy: boolean): void {
-  for (const id of ["stop", "mute", "shutdown"]) $<HTMLButtonElement>(id).disabled = busy;
-  $<HTMLButtonElement>("send").disabled = busy || sending;
+/** No app to talk to any more (a refused secret, or ended): every action is off for good. */
+function lockControls(): void {
+  for (const id of ["send", "stop", "mute", "shutdown"]) $<HTMLButtonElement>(id).disabled = true;
 }
 
 let sending = false;
@@ -1767,7 +1775,8 @@ async function send(): Promise<void> {
 
 async function control(action: "stop" | "mute"): Promise<void> {
   if (action === "mute" && !window.confirm("ミュートすると、アプリを再起動するまで解除できません。ミュートしますか?")) return;
-  setBusy(true);
+  // Stop is never disabled by a pending request, so it can be pressed again.
+  if (action === "mute") $<HTMLButtonElement>("mute").disabled = true;
   try {
     const { status, json } = await api(`/api/${action}`, { method: "POST", body: "{}" });
     const body = (json ?? {}) as { ok?: boolean; detail?: string };
@@ -1779,7 +1788,7 @@ async function control(action: "stop" | "mute"): Promise<void> {
     $("control-result").textContent = "失敗しました(アプリに接続できません)";
     $("control-result").title = "";
   } finally {
-    setBusy(false);
+    if (action === "mute") $<HTMLButtonElement>("mute").disabled = connectionLost;
     void poll();
   }
 }
@@ -1790,7 +1799,6 @@ async function control(action: "stop" | "mute"): Promise<void> {
  */
 async function shutdownApp(): Promise<void> {
   if (!window.confirm(shutdownConfirmText(unsavedEditors()))) return;
-  setBusy(true);
   $<HTMLButtonElement>("shutdown").disabled = true;
   try {
     const { status, json } = await api("/api/shutdown", { method: "POST", body: "{}" });
@@ -1803,6 +1811,7 @@ async function shutdownApp(): Promise<void> {
       leaveAccepted = true;
       clearInterval(pollTimer);
       connectionLost = true;
+      lockControls();
       connection = { kind: "ended" };
       render();
       return;
@@ -1811,8 +1820,7 @@ async function shutdownApp(): Promise<void> {
     $("control-result").textContent = "失敗しました(アプリに接続できません)";
     $("control-result").title = "";
   }
-  $<HTMLButtonElement>("shutdown").disabled = false;
-  setBusy(false);
+  $<HTMLButtonElement>("shutdown").disabled = connectionLost;
   void poll();
 }
 
@@ -1821,13 +1829,13 @@ async function shutdownApp(): Promise<void> {
 // one load path above reads the new token and scrubs the address bar again.
 window.addEventListener("hashchange", () => {
   if (!shouldReloadForHash(location.hash)) return;
+  // The new secret is not left in the address bar while the question is open, nor after a "no".
+  const fragment = location.hash;
+  history.replaceState(null, "", location.pathname);
   const unsaved = unsavedEditors();
-  if (!leaveAccepted && unsaved.length > 0 && !window.confirm(reloadConfirmText(unsaved))) {
-    // Staying: the new secret must not remain in the address bar.
-    history.replaceState(null, "", location.pathname);
-    return;
-  }
+  if (!leaveAccepted && unsaved.length > 0 && !window.confirm(reloadConfirmText(unsaved))) return;
   leaveAccepted = true;
+  history.replaceState(null, "", location.pathname + fragment);
   location.reload();
 });
 
@@ -1891,12 +1899,12 @@ for (const key of TUNING_KEYS) {
 $("persona-text").addEventListener("input", () => renderPersona());
 $("persona-save").addEventListener("click", () => void savePersona());
 $("persona-reload").addEventListener("click", () => {
-  if (confirmDiscard("キャラクター設定")) void loadPersona();
+  if (confirmDiscard("キャラクター設定")) void reloadEditor("persona-reload", loadPersona);
 });
 $("topics-text").addEventListener("input", () => renderTopics());
 $("topics-save").addEventListener("click", () => void saveTopics());
 $("topics-reload").addEventListener("click", () => {
-  if (confirmDiscard("雑談ネタ")) void loadTopics();
+  if (confirmDiscard("雑談ネタ")) void reloadEditor("topics-reload", loadTopics);
 });
 $("memory-add").addEventListener("click", () => {
   memoryEntries.push({ kind: "persona-fact", claim: "" });
@@ -1906,7 +1914,7 @@ $("memory-add").addEventListener("click", () => {
 });
 $("memory-save").addEventListener("click", () => void saveMemory());
 $("memory-reload").addEventListener("click", () => {
-  if (confirmDiscard("記憶")) void loadMemory();
+  if (confirmDiscard("記憶")) void reloadEditor("memory-reload", loadMemory);
 });
 $<HTMLInputElement>("initiative-toggle").addEventListener(
   "change",
@@ -1936,7 +1944,7 @@ $("shutdown").addEventListener("click", () => void shutdownApp());
 if (token === null) {
   connection = { kind: "no-token" };
   connectionLost = true;
-  setBusy(true);
+  lockControls();
   render();
 } else {
   render();
