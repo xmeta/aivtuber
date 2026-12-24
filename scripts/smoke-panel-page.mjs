@@ -17,6 +17,9 @@
 //     only happens when the bundle boots, reads the fragment, sends the secret
 //     in the header and parses the state;
 //   * the status rows must come from that state;
+//   * stop and mute must be on screen at any scroll position and stay usable
+//     while a chat line is in flight, and the log must follow new lines;
+//   * an unsaved character sheet must be marked and survive a declined reload;
 //   * clicking ミュート must POST /api/mute with the secret and show
 //     "ミュートしました", and the next poll must render the muted state.
 // Exit 0 when all pass, 1 when a check fails, 2 when no browser was found.
@@ -67,6 +70,9 @@ const localModels = [
   { choice: "d".repeat(64), name: "model.mavatar", hash: "e".repeat(64), size: 1024 },
 ];
 let active = "sample";
+let heldChat = null;
+let chatLines = 0;
+const replies = [];
 
 function state() {
   return {
@@ -80,6 +86,7 @@ function state() {
       content_queue: 0,
       scheduler_items: 0,
       generation_active: false,
+      persona_editor: { persisted: true, thinking_remote: false },
       avatar_model: {
         active, active_id: localModels.find(m => m.choice === active)?.hash ?? sampleHash,
         credit: null, sample: { id: sampleHash, size: 1024, name: "Sample", warnings: [], meta: null },
@@ -87,7 +94,7 @@ function state() {
         max_upload_bytes: 64 * 1024 * 1024, renderer_model: null, last_error: null, save_error: null,
       },
     },
-    replies: [],
+    replies,
     avatar_url: null,
   };
 }
@@ -109,6 +116,20 @@ const server = createServer((request, response) => {
     if (url.pathname === "/api/mute" && request.method === "POST") {
       muted = true;
       return json(response, { ok: true, detail: "muted" });
+    }
+    if (url.pathname === "/api/chat" && request.method === "POST") {
+      const id = `panel-chat-${++chatLines}`;
+      const answer = () => {
+        replies.push({ seq: chatLines, event_id: id, text: `reply ${id} `.repeat(20) });
+        json(response, { ok: true, detail: "accepted", id });
+      };
+      // The first line is held so the page has a request in flight.
+      if (chatLines === 1) heldChat = answer;
+      else answer();
+      return;
+    }
+    if (url.pathname === "/api/persona/get" && request.method === "POST") {
+      return json(response, { ok: true, detail: "ok", text: "saved sheet" });
     }
     if (url.pathname === "/api/stop" && request.method === "POST") {
       return json(response, { ok: true, detail: "stopped 0 items" });
@@ -370,6 +391,40 @@ try {
     const mute = rows.find(([label]) => label === "ミュート");
     assert(mute !== undefined && mute[1] === "いいえ", `the mute row reads ${JSON.stringify(mute)}`);
     return `${rows.length} rows`;
+  });
+
+  await step("stop and mute stay on screen and usable while a chat line is in flight", async () => {
+    await evaluate(`window.scrollTo(0, document.body.scrollHeight); document.getElementById("chat-input").value = "hello"; document.getElementById("send").click(); true`);
+    const state = await evaluate(`["stop", "mute"].map((id) => { const b = document.getElementById(id); const r = b.getBoundingClientRect(); return { seen: r.top >= 0 && r.bottom <= innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b, disabled: b.disabled }; })`);
+    assert(state.every((b) => b.seen && !b.disabled), JSON.stringify(state));
+    await evaluate(`document.getElementById("stop").click(); true`);
+    await waitFor("stop result", `document.getElementById("control-result").textContent`, (value) => value.startsWith("停止しました"));
+    assert(heldChat !== null, "the chat line never reached the host");
+    heldChat();
+  });
+
+  await step("the conversation log follows new lines until it is scrolled up", async () => {
+    const log = `(() => { const l = document.getElementById("chat-log"); return { bubbles: l.querySelectorAll(".bubble").length, gap: l.scrollHeight - l.clientHeight - l.scrollTop, top: l.scrollTop, latest: !document.getElementById("chat-latest").hidden }; })()`;
+    await waitFor("first reply", log, (value) => value.bubbles === 2);
+    for (let line = 2; line <= 6; line++) {
+      await evaluate(`document.getElementById("chat-input").value = "line ${line}"; document.getElementById("send").click(); true`);
+      await waitFor("reply", log, (value) => value.bubbles === line * 2);
+    }
+    const end = await evaluate(log);
+    assert(end.top > 0 && end.gap <= 1, `not at the end: ${JSON.stringify(end)}`);
+    await evaluate(`document.getElementById("chat-log").scrollTop = 0; true`);
+    replies.push({ seq: 100, event_id: "initiative-1", text: "by myself" });
+    const kept = await waitFor("initiative line", log, (value) => value.bubbles === 13);
+    assert(kept.top === 0 && kept.latest, `the reader was moved: ${JSON.stringify(kept)}`);
+  });
+
+  await step("an unsaved character sheet is marked and a declined reload keeps it", async () => {
+    const field = `document.getElementById("persona-text").value`;
+    await waitFor("sheet", field, (value) => value === "saved sheet");
+    const result = await evaluate(`(() => { const f = document.getElementById("persona-text"); f.value = "draft"; f.dispatchEvent(new Event("input")); let asked = 0; window.confirm = () => { asked++; return false; }; document.getElementById("persona-reload").click(); return { asked, text: f.value, marked: !document.getElementById("persona-unsaved").hidden }; })()`);
+    assert(result.asked === 1 && result.text === "draft" && result.marked, JSON.stringify(result));
+    await evaluate(`window.confirm = () => true; document.getElementById("persona-reload").click(); true`);
+    await waitFor("reloaded sheet", field, (value) => value === "saved sheet");
   });
 
   await step("clicking ミュート sends the secret and reports it", async () => {

@@ -3,6 +3,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { copyText, OBS_COPY_DONE, OBS_COPY_MANUAL } from "../src/obs-clipboard";
 import {
+  atLogEnd,
+  cardSummaries,
+  discardConfirmText,
+  LOG_END_SLACK_PX,
+  reloadConfirmText,
+  shutdownConfirmText,
   AVATAR_WARNING_TEXT,
   CHAT_PLATFORMS,
   MAX_VRM_BYTES,
@@ -2291,5 +2297,85 @@ describe("OBS avatar URL copy (#458)", () => {
     expect(html).toContain("他のタブ");
     expect(html).toContain("構図調整のプレビューは同時に開けます");
     expect(html).toMatch(/id="obs-url-field"[^>]*readonly/);
+  });
+});
+
+describe("folded settings cards", () => {
+  const withStatus = (over: Record<string, unknown>) => {
+    const base = state()!;
+    return parseState({ ...base, status: { ...base.status, ...over } });
+  };
+
+  test("a card without state has no summary", () => {
+    expect(cardSummaries(null)).toEqual({});
+    expect(cardSummaries(state())).toEqual({});
+  });
+
+  test("the chat card names both connections and warns on a failure", () => {
+    const chat = (twitch: Record<string, unknown>) =>
+      withStatus({
+        chat_ingress: { twitch: platformState(twitch), youtube: platformState(), youtube_key: { set: false, source: null }, save_error: null },
+      });
+    expect(cardSummaries(chat({ state: "connected", target: "ch" })).ingress).toEqual({ text: "Twitch: 接続済み / YouTube: 未接続", health: "ok" });
+    expect(cardSummaries(chat({ state: "failed" })).ingress?.health).toBe("warn");
+  });
+
+  test("memory and topics show how many are saved", () => {
+    const seed = { persisted: true, thinking_remote: false, entries: 3, content_hash: "x" };
+    expect(cardSummaries(withStatus({ memory_seed_editor: seed })).memory).toEqual({ text: "3 件", health: "ok" });
+    expect(cardSummaries(withInitiative(initiative({ topics: topicsState({ count: 2 }) }))).topics).toEqual({ text: "2 個", health: "ok" });
+  });
+
+  test("the model card follows a switch", () => {
+    const model = (over: Record<string, unknown>) =>
+      cardSummaries(
+        withStatus({
+          thinking_model: {
+            active: "a",
+            active_version: "1",
+            state: "ready",
+            target: null,
+            available: [
+              { alias: "a", version: "1" },
+              { alias: "b", version: "1" },
+            ],
+            ...over,
+          },
+        }),
+      ).model;
+    expect(model({})).toEqual({ text: "a", health: "ok" });
+    expect(model({ state: "switching", target: "b" })).toEqual({ text: "b(切り替え中)", health: "warn" });
+    expect(model({ state: "failed", target: "b" })).toEqual({ text: "a(切り替えに失敗)", health: "warn" });
+  });
+});
+
+describe("conversation log scrolling", () => {
+  test("the end counts with a small slack, a scrolled-up log does not", () => {
+    expect(atLogEnd(700, 300, 1000)).toBe(true);
+    expect(atLogEnd(700 - LOG_END_SLACK_PX, 300, 1000)).toBe(true);
+    expect(atLogEnd(700 - LOG_END_SLACK_PX - 1, 300, 1000)).toBe(false);
+    expect(atLogEnd(0, 300, 200)).toBe(true);
+  });
+});
+
+describe("unsaved text", () => {
+  test("the questions name what would be lost", () => {
+    expect(discardConfirmText("記憶")).toContain("記憶に未保存の変更");
+    expect(reloadConfirmText(["記憶"])).toContain("記憶に未保存の変更");
+    expect(shutdownConfirmText([])).toBe(SHUTDOWN_CONFIRM_TEXT);
+    const text = shutdownConfirmText(["キャラクター設定", "雑談ネタ"]);
+    expect(text).toContain("キャラクター設定・雑談ネタ");
+    expect(text).toContain(SHUTDOWN_CONFIRM_TEXT);
+  });
+});
+
+describe("panel page layout", () => {
+  test("stop and mute are in the sticky header, apart from quit", () => {
+    const html = readFileSync(new URL("../panel.html", import.meta.url), "utf8");
+    const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+    expect(header).toContain('id="stop"');
+    expect(header).toContain('id="mute"');
+    expect(header).toContain('id="control-result"');
+    expect(header).not.toContain('id="shutdown"');
   });
 });
