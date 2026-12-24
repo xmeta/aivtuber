@@ -1285,7 +1285,7 @@ async function selectLocalVoice(choice: { local_voice: string } | { chibi_reader
   // A refused change leaves the radio wrong: rebuild on the next state.
   localVoicesShown = "";
   await voicePost("/api/voice", { backend: "local", ...choice }, (detail) =>
-    detail.startsWith("loading") ? "声を読み込んでいます" : "声を選びました。次の発話から反映されます",
+    detail.startsWith("loading") ? "声の切り替えを受け付けました" : "声を選びました。次の発話から反映されます",
   );
 }
 
