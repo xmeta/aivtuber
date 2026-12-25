@@ -262,6 +262,9 @@ fn capability_for_action(action: &str) -> Option<Capability> {
         | "session_log.enable"
         | "session_log.disable"
         | "session_log.delete" => Some(Capability::SessionLogControl),
+        "viewer_names.control" | "viewer_names.enable" | "viewer_names.disable" => {
+            Some(Capability::ViewerNamesControl)
+        }
         _ => None,
     }
 }

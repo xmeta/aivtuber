@@ -33,6 +33,7 @@ export interface PanelState {
     initiative?: InitiativeState | null;
     /** The opt-in session conversation log (#463): the switch, where it writes and counters; absent unless composed. */
     session_log?: SessionLogState | null;
+    viewer_names?: ViewerNamesState | null;
     /** Session Thinking tokens/cost and the optional spend cap (#367); absent unless composed. */
     thinking_usage?: ThinkingUsageState | null;
   };
@@ -354,6 +355,7 @@ export function parseState(value: unknown): PanelState | null {
   const thinkingUsage = parseUsageState(v.status.thinking_usage);
   const initiative = parseInitiativeState(v.status.initiative);
   const sessionLog = parseSessionLogState(v.status.session_log);
+  const viewerNames = parseViewerNamesState(v.status.viewer_names);
   return {
     ...(v as PanelState),
     voice_turns: parseVoiceTurns(v.voice_turns),
@@ -371,6 +373,7 @@ export function parseState(value: unknown): PanelState | null {
       thinking_usage: thinkingUsage,
       initiative,
       session_log: sessionLog,
+      viewer_names: viewerNames,
     },
   };
 }
@@ -1714,6 +1717,78 @@ export function topicsResultText(kind: "save" | "reload", ok: boolean, detail: u
   if (ok && status === 200) return kind === "save" ? "保存しました。次に話すときから反映されます" : "読み込みました";
   const name = kind === "save" ? "保存" : "読み込み";
   return `${name}できませんでした${raw === "" ? ` (${status})` : `: ${raw}`}`;
+}
+
+// ---- viewer names (#633) ----
+
+/** Mirrors `ViewerNamesStatus` (crates/app/src/viewer_names.rs). The switch and counters, never a name. */
+export interface ViewerNamesState {
+  enabled: boolean;
+  /** Names reach a cloud model (the Thinking model or the affect judge). */
+  thinking_remote: boolean;
+  settings_save_failed: boolean;
+  given: number;
+  left_out: number;
+}
+
+/** An absent or malformed state is dropped (the card stays hidden); the rest of the page still works. */
+export function parseViewerNamesState(value: unknown): ViewerNamesState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.enabled !== "boolean" || typeof v.thinking_remote !== "boolean" || typeof v.settings_save_failed !== "boolean") {
+    return null;
+  }
+  if (!count(v.given) || !count(v.left_out)) return null;
+  return {
+    enabled: v.enabled,
+    thinking_remote: v.thinking_remote,
+    settings_save_failed: v.settings_save_failed,
+    given: v.given,
+    left_out: v.left_out,
+  };
+}
+
+export const VIEWER_NAMES_LABEL = "視聴者の名前をAIに伝える";
+export const VIEWER_NAMES_CLOUD_NOTE =
+  "オンにすると、視聴者の表示名がクラウドのAIモデルへ送信されます / display names are sent to the cloud model";
+
+export interface ViewerNamesView {
+  label: string;
+  checked: boolean;
+  /** Shown before the switch is turned on, whenever the model is not on this PC. */
+  cloudNote: string | null;
+  hint: string;
+  /** Problems the operator should know about (empty when none). */
+  warning: string;
+}
+
+/** What the viewer-name card shows, or `null` when it must stay hidden (absent: not composed). */
+export function viewerNamesView(state: PanelState | null): ViewerNamesView | null {
+  const v = state?.status.viewer_names ?? null;
+  if (v === null) return null;
+  return {
+    label: VIEWER_NAMES_LABEL,
+    checked: v.enabled,
+    cloudNote: v.thinking_remote ? VIEWER_NAMES_CLOUD_NOTE : null,
+    hint:
+      "オンの間、コメントやスパチャをくれた人の表示名を、その人への返事を作るときだけAIに渡します。" +
+      "返事の中で名前を呼ぶと、その文は音声合成にも渡ります。" +
+      "名前は記憶や配信ログには残しません(その返事の本文は配信ログに書きません)。このパネルの会話では「視聴者」に置き換えます。" +
+      "URLや長すぎる名前などは渡しません。",
+    warning: v.settings_save_failed ? "オンオフの設定を保存できませんでした(次回起動時は元に戻ります)" : "",
+  };
+}
+
+/** The body of `POST /api/viewer-names`: a boolean and nothing else (the app refuses anything more). */
+export function viewerNamesBody(enabled: boolean): { enabled: boolean } {
+  return { enabled };
+}
+
+/** The line shown after an on/off request; the host's own text is only a short tail. */
+export function viewerNamesResultText(enabled: boolean, ok: boolean, detail: unknown, status: number): string {
+  const raw = typeof detail === "string" ? bounded(detail) : "";
+  if (ok && status === 200) return enabled ? "名前をAIに伝えるようにしました" : "名前をAIに伝えないようにしました";
+  return `切り替えできませんでした${raw === "" ? ` (${status})` : `: ${raw}`}`;
 }
 
 // ---- session conversation log (#463) ----

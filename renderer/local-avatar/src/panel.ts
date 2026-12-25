@@ -73,6 +73,9 @@ import {
   sessionLogDeleteResultText,
   sessionLogResultText,
   sessionLogView,
+  viewerNamesBody,
+  viewerNamesResultText,
+  viewerNamesView,
   SESSION_LOG_DELETE_CONFIRM_TEXT,
   initiativeResultText,
   initiativeView,
@@ -209,6 +212,7 @@ function render(): void {
   renderUsage();
   renderVoiceInput();
   renderInitiative();
+  renderViewerNames();
   renderSessionLog();
   renderPersona();
   renderTopics();
@@ -465,6 +469,40 @@ async function setInitiative(enabled: boolean): Promise<void> {
     out.textContent = "失敗しました(アプリに接続できません)";
   } finally {
     initiativeBusy = false;
+    void poll();
+  }
+}
+
+let viewerNamesBusy = false;
+
+/** The viewer-name switch (#633): hidden unless the app composed it. Never shows a name. */
+function renderViewerNames(): void {
+  const view = viewerNamesView(state);
+  $("viewer-names-section").hidden = view === null;
+  if (view === null) return;
+  $("viewer-names-label").textContent = view.label;
+  $("viewer-names-hint").textContent = view.hint;
+  $("viewer-names-warning").textContent = view.warning;
+  const cloud = $("viewer-names-cloud");
+  cloud.textContent = view.cloudNote ?? "";
+  cloud.hidden = view.cloudNote === null;
+  const toggle = $<HTMLInputElement>("viewer-names-toggle");
+  toggle.checked = view.checked;
+  toggle.disabled = connectionLost || viewerNamesBusy;
+}
+
+async function setViewerNames(enabled: boolean): Promise<void> {
+  viewerNamesBusy = true;
+  renderViewerNames();
+  const out = $("viewer-names-result");
+  try {
+    const { status, json } = await api("/api/viewer-names", { method: "POST", body: JSON.stringify(viewerNamesBody(enabled)) });
+    const body = (json ?? {}) as { ok?: boolean; detail?: string };
+    out.textContent = viewerNamesResultText(enabled, status === 200 && body.ok === true, body.detail, status);
+  } catch {
+    out.textContent = "失敗しました(アプリに接続できません)";
+  } finally {
+    viewerNamesBusy = false;
     void poll();
   }
 }
@@ -1961,6 +1999,10 @@ $("memory-reload").addEventListener("click", () => {
 $<HTMLInputElement>("initiative-toggle").addEventListener(
   "change",
   (event) => void setInitiative((event.target as HTMLInputElement).checked),
+);
+$<HTMLInputElement>("viewer-names-toggle").addEventListener(
+  "change",
+  (event) => void setViewerNames((event.target as HTMLInputElement).checked),
 );
 $<HTMLInputElement>("session-log-toggle").addEventListener(
   "change",

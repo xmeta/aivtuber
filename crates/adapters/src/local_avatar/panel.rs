@@ -106,6 +106,7 @@ const INITIATIVE_QUEUE: usize = 4;
 /// arriving before the runtime took the first is refused as busy.
 const TOPIC_SPEAK_QUEUE: usize = 1;
 const SESSION_LOG_QUEUE: usize = 4;
+const VIEWER_NAMES_QUEUE: usize = 4;
 const PERSONA_QUEUE: usize = 4;
 const MEMORY_SEED_QUEUE: usize = 4;
 /// Largest `memory-seed.set` body: the seed file bound (64 KiB) plus room for a
@@ -126,7 +127,7 @@ pub const MAX_PANEL_KEY_CHARS: usize = 256;
 /// One model search may take this long, end to end.
 const SEARCH_DEADLINE: Duration = Duration::from_secs(6);
 /// Every state-changing endpoint (all are `POST`).
-const STATE_CHANGING: [&str; 32] = [
+const STATE_CHANGING: [&str; 33] = [
     "/api/chat",
     "/api/stop",
     "/api/mute",
@@ -151,6 +152,7 @@ const STATE_CHANGING: [&str; 32] = [
     "/api/topics/speak",
     "/api/session-log",
     "/api/session-log/delete",
+    "/api/viewer-names",
     "/api/persona/set",
     "/api/persona/get",
     "/api/topics/set",
@@ -307,6 +309,11 @@ pub enum PanelRequest {
     },
     /// Delete every saved session log (#463).
     SessionLogDelete,
+    /// Give the AI the viewer's display name in the reply to them, or not
+    /// (#633). Only the wish, like the switches above.
+    ViewerNames {
+        enabled: bool,
+    },
     /// Replace the character sheet (#401) with this text (empty clears it).
     /// Redacted in `Debug`; the composition thread validates it.
     PersonaSet(PanelSecret),
@@ -427,6 +434,7 @@ struct Shared {
     initiative_tx: SyncSender<PanelCommand>,
     topic_speak_tx: SyncSender<PanelCommand>,
     session_log_tx: SyncSender<PanelCommand>,
+    viewer_names_tx: SyncSender<PanelCommand>,
     persona_tx: SyncSender<PanelCommand>,
     memory_seed_tx: SyncSender<PanelCommand>,
     chat_tx: SyncSender<PanelCommand>,
@@ -469,6 +477,7 @@ pub struct PanelInbox {
     initiative_rx: Mutex<Receiver<PanelCommand>>,
     topic_speak_rx: Mutex<Receiver<PanelCommand>>,
     session_log_rx: Mutex<Receiver<PanelCommand>>,
+    viewer_names_rx: Mutex<Receiver<PanelCommand>>,
     persona_rx: Mutex<Receiver<PanelCommand>>,
     memory_seed_rx: Mutex<Receiver<PanelCommand>>,
     chat_rx: Mutex<Receiver<PanelCommand>>,
@@ -556,6 +565,16 @@ impl PanelInbox {
     /// can never sit in front of a stop or a mute.
     pub fn drain_session_log(&self, max: usize) -> Vec<PanelCommand> {
         self.session_log_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_iter()
+            .take(max)
+            .collect()
+    }
+
+    /// Viewer-name on/off requests (#633). Their own queue, like the others.
+    pub fn drain_viewer_names(&self, max: usize) -> Vec<PanelCommand> {
+        self.viewer_names_rx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_iter()
@@ -678,6 +697,7 @@ impl LocalPanelServer {
         let (initiative_tx, initiative_rx) = sync_channel(INITIATIVE_QUEUE);
         let (topic_speak_tx, topic_speak_rx) = sync_channel(TOPIC_SPEAK_QUEUE);
         let (session_log_tx, session_log_rx) = sync_channel(SESSION_LOG_QUEUE);
+        let (viewer_names_tx, viewer_names_rx) = sync_channel(VIEWER_NAMES_QUEUE);
         let (persona_tx, persona_rx) = sync_channel(PERSONA_QUEUE);
         let (memory_seed_tx, memory_seed_rx) = sync_channel(MEMORY_SEED_QUEUE);
         let (chat_tx, chat_rx) = sync_channel(CHAT_QUEUE);
@@ -699,6 +719,7 @@ impl LocalPanelServer {
             initiative_tx,
             topic_speak_tx,
             session_log_tx,
+            viewer_names_tx,
             persona_tx,
             memory_seed_tx,
             chat_tx,
@@ -726,6 +747,7 @@ impl LocalPanelServer {
             initiative_rx: Mutex::new(initiative_rx),
             topic_speak_rx: Mutex::new(topic_speak_rx),
             session_log_rx: Mutex::new(session_log_rx),
+            viewer_names_rx: Mutex::new(viewer_names_rx),
             persona_rx: Mutex::new(persona_rx),
             memory_seed_rx: Mutex::new(memory_seed_rx),
             chat_rx: Mutex::new(chat_rx),
@@ -1100,6 +1122,17 @@ fn route(
         "/api/session-log" => match speech_input_body(&body) {
             // The same strict `{"enabled": boolean}` as the other switches.
             Ok(enabled) => (PanelRequest::SessionLog { enabled }, &shared.session_log_tx),
+            Err((status, detail)) => {
+                shared.count(&shared.counters.rejected_request);
+                return json(status, false, detail);
+            }
+        },
+        "/api/viewer-names" => match speech_input_body(&body) {
+            // The same strict `{"enabled": boolean}` as the other switches.
+            Ok(enabled) => (
+                PanelRequest::ViewerNames { enabled },
+                &shared.viewer_names_tx,
+            ),
             Err((status, detail)) => {
                 shared.count(&shared.counters.rejected_request);
                 return json(status, false, detail);

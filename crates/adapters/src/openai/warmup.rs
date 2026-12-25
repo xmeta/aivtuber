@@ -86,6 +86,7 @@ pub(super) fn warmup_request(curated_context: Vec<ThinkingContent>) -> ThinkingR
         },
         curated_context,
         donation: None,
+        viewer_name: None,
     }
 }
 

@@ -156,6 +156,8 @@ pub struct RuntimeRetentionSnapshot {
     pub chat_burst: Option<crate::ChatBurstMetrics>,
     /// Donation counters (#632). Always present; all zero before the first one.
     pub donations: crate::DonationMetrics,
+    /// Display names held in memory for a reply (#633), at most 256.
+    pub viewer_names_held: usize,
 }
 
 #[cfg(test)]

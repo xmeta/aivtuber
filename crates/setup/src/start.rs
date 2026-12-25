@@ -318,6 +318,10 @@ pub const SESSION_LOG_DIR: &str = "logs/sessions";
 pub const SESSION_LOG_SETTINGS_FILE: &str = "local-session-log.json";
 const SESSION_LOG_DIR_VAR: &str = "AIVTUBER_SESSION_LOG_DIR";
 const SESSION_LOG_SETTINGS_VAR: &str = "AIVTUBER_SESSION_LOG_SETTINGS";
+/// Where the panel's viewer-name switch (#633) is remembered, beside the env
+/// file. The variable is `aivtuber_app::viewer_names::VIEWER_NAMES_SETTINGS_VAR`.
+pub const VIEWER_NAMES_SETTINGS_FILE: &str = "local-viewer-names.json";
+const VIEWER_NAMES_SETTINGS_VAR: &str = "AIVTUBER_VIEWER_NAMES_SETTINGS";
 /// The empty seed written when the file is absent. It is a fixture the app's
 /// own loader test validates, so it cannot drift from the seed contract.
 const EMPTY_MEMORY_SEED: &str =
@@ -806,6 +810,29 @@ pub fn app_session_log_env(
     vars
 }
 
+/// Tells the app where to remember the viewer-name switch (#633) unless the
+/// user already chose a place.
+pub fn app_viewer_names_env(
+    env_file: &Path,
+    file_env: &BTreeMap<String, String>,
+    process_env: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let set = file_env
+        .get(VIEWER_NAMES_SETTINGS_VAR)
+        .cloned()
+        .or_else(|| process_env(VIEWER_NAMES_SETTINGS_VAR))
+        .is_some_and(|value| !value.trim().is_empty());
+    (!set).then(|| {
+        (
+            VIEWER_NAMES_SETTINGS_VAR.to_owned(),
+            env_file
+                .with_file_name(VIEWER_NAMES_SETTINGS_FILE)
+                .display()
+                .to_string(),
+        )
+    })
+}
+
 /// Creates the empty seed at `path` unless something is already there (an
 /// existing file, valid or not, is the streamer's and is never overwritten).
 pub fn ensure_memory_seed_file(path: &Path) -> std::io::Result<()> {
@@ -980,6 +1007,9 @@ pub fn start(opts: &StartOptions) -> Result<i32, String> {
     let session_log_vars =
         app_session_log_env(&opts.env_file, &env, &|name| std::env::var(name).ok());
     env.extend(session_log_vars);
+    let viewer_names_var =
+        app_viewer_names_env(&opts.env_file, &env, &|name| std::env::var(name).ok());
+    env.extend(viewer_names_var);
     let chat_flow_vars = app_chat_flow_env(&env, &|name| std::env::var(name).ok());
     env.extend(chat_flow_vars);
     let plan = match &llm {
@@ -1487,6 +1517,17 @@ mod tests {
         assert!(app_chat_flow_env(&map(&[]), &process).is_empty());
         let blank = map(&[("AIVTUBER_CHAT_AUDIENCE_MODE", "  ")]);
         assert_eq!(app_chat_flow_env(&blank, &none).len(), 3);
+    }
+
+    #[test]
+    fn the_viewer_name_switch_is_remembered_beside_the_env_file() {
+        let env_file = Path::new("/srv/local-profile.env");
+        let none = |_: &str| None;
+        let (name, path) = app_viewer_names_env(env_file, &map(&[]), &none).expect("set");
+        assert_eq!(name, "AIVTUBER_VIEWER_NAMES_SETTINGS");
+        assert!(path.ends_with(VIEWER_NAMES_SETTINGS_FILE), "{path}");
+        let chosen = map(&[("AIVTUBER_VIEWER_NAMES_SETTINGS", "/mine.json")]);
+        assert_eq!(app_viewer_names_env(env_file, &chosen, &none), None);
     }
 
     #[test]

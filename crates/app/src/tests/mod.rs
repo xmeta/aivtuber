@@ -3581,6 +3581,7 @@ fn speech_observation_metrics_are_exposed_only_when_composed() {
 /// normalizer path as chat. No microphone, model or network is involved:
 /// transcripts come from fixtures and Jev is a fixed in-process transport.
 mod speech_conversation_tests;
+mod viewer_names_tests;
 
 /// Issue #55: profile selection is covered by integration tests using
 /// mocks — each profile must compose the route graph its capabilities

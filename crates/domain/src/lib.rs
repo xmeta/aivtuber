@@ -31,10 +31,12 @@ pub use avatar::Viseme;
 pub use context::{
     DonationContext, DonationKind, EpistemicClass, MAX_DONATION_AMOUNT_BYTES, MAX_RECENT_ITEMS,
     MAX_RETRIEVAL_CANDIDATES, MAX_SNAPSHOT_STRING_BYTES, MAX_THINKING_CONTEXT_BYTES,
-    MAX_THINKING_CONTEXT_ITEMS, MAX_THINKING_TEXT_BYTES, PerformerSnapshot, PrivacyClass,
-    REFLEX_CONTEXT_SCHEMA_VERSION, REFLEX_REQUEST_SCHEMA_VERSION, RecentInteractionSnapshot,
-    ReflexContext, ReflexRequest, RetrievalCandidateContext, RetrievalSnapshot, StreamSnapshot,
-    THINKING_REQUEST_SCHEMA_VERSION, ThinkingContent, ThinkingContextSource, ThinkingRequest,
+    MAX_THINKING_CONTEXT_ITEMS, MAX_THINKING_TEXT_BYTES, MAX_VIEWER_NAME_CHARS, PerformerSnapshot,
+    PrivacyClass, REFLEX_CONTEXT_SCHEMA_VERSION, REFLEX_REQUEST_SCHEMA_VERSION,
+    RecentInteractionSnapshot, ReflexContext, ReflexRequest, RetrievalCandidateContext,
+    RetrievalSnapshot, StreamSnapshot, THINKING_REQUEST_SCHEMA_VERSION, ThinkingContent,
+    ThinkingContextSource, ThinkingRequest, VIEWER_NAME_PAYLOAD_KEY, valid_viewer_name,
+    viewer_name_char,
 };
 pub use control::{
     AuthenticatedControl, AuthenticatedControlCommand, CONTROL_SECRET_LEN, ControlIngressError,

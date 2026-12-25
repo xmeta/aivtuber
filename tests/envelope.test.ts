@@ -107,6 +107,7 @@ describe("normalizeEvent", () => {
       "persona.configure",
       "initiative.control",
       "session_log.control",
+      "viewer_names.control",
     ]);
   });
 });

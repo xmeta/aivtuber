@@ -485,6 +485,38 @@ impl DonationContext {
     }
 }
 
+/// Payload key under which a chat sidecar passes the platform display name.
+/// The app removes it from every event on arrival (#633).
+pub const VIEWER_NAME_PAYLOAD_KEY: &str = "viewer_name";
+/// Longest display name a request may carry, in characters.
+pub const MAX_VIEWER_NAME_CHARS: usize = 30;
+
+/// The characters a display name may keep: letters, digits, the signs of Indic,
+/// Thai and Lao scripts, a space and `_ - ・`. No quote, bracket, colon, slash
+/// or line break, so a name cannot look like markup, a link or the end of its
+/// slot.
+pub fn viewer_name_char(c: char) -> bool {
+    // The Hangul fillers count as letters but show nothing.
+    (c.is_alphanumeric() && !matches!(c, '\u{115F}' | '\u{1160}'))
+        || matches!(c, ' ' | '_' | '-' | '・')
+        // Vowel signs and marks of Indic scripts, Thai and Lao, which are not
+        // letters by themselves; without them a name falls apart.
+        || (matches!(c, '\u{0900}'..='\u{0DFF}' | '\u{0E31}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'
+            | '\u{0EB1}'..='\u{0ECE}') && !matches!(c, '\u{0964}' | '\u{0965}' | '\u{0970}'))
+}
+
+/// At most [`MAX_VIEWER_NAME_CHARS`] allowed characters with at least one
+/// letter; a single character only when it is a kanji (葵).
+pub fn valid_viewer_name(name: &str) -> bool {
+    let kanji = |c: char| matches!(c, '\u{4E00}'..='\u{9FFF}');
+    let length = name.chars().count();
+    (length >= 2 || name.chars().all(kanji))
+        && (1..=MAX_VIEWER_NAME_CHARS).contains(&length)
+        && name.chars().all(viewer_name_char)
+        && name.chars().any(char::is_alphabetic)
+        && name.trim() == name
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThinkingRequest {
@@ -497,6 +529,11 @@ pub struct ThinkingRequest {
     /// carry it, so chat text that claims to be a donation never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub donation: Option<DonationContext>,
+    /// The display name the author of `input` chose (#633). Untrusted text
+    /// about one viewer, for this one reply; it proves no identity. Only a
+    /// viewer's own chat line or donation may carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_name: Option<String>,
 }
 
 impl ThinkingRequest {
@@ -515,6 +552,7 @@ impl ThinkingRequest {
             retrieval,
             curated_context,
             donation: None,
+            viewer_name: None,
         }
     }
 
@@ -544,6 +582,19 @@ impl ThinkingRequest {
                 ));
             }
             donation.validate()?;
+        }
+        if let Some(name) = &self.viewer_name {
+            let from_viewer = matches!(
+                (self.input.event_kind, self.input.source_class),
+                (Some(EventKind::ChatMessage), Some(SourceClass::PublicChat))
+                    | (Some(EventKind::ChatDonation), Some(SourceClass::Donation))
+            );
+            if !from_viewer || !valid_viewer_name(name) {
+                return Err(DomainValidationError::new(
+                    "thinking_request.viewer_name",
+                    "only a viewer's own message carries a short, plain display name",
+                ));
+            }
         }
 
         if self.curated_context.len() > MAX_THINKING_CONTEXT_ITEMS {
@@ -1036,5 +1087,32 @@ mod tests {
         request.input.event_kind = Some(EventKind::ChatDonation);
         request.input.source_class = Some(SourceClass::Donation);
         assert!(request.validate().is_ok());
+    }
+
+    #[test]
+    fn a_viewer_name_is_short_and_plain_and_belongs_to_a_viewers_own_message() {
+        let mut request = thinking_request();
+        assert!(
+            !serde_json::to_string(&request)
+                .expect("json")
+                .contains("viewer_name")
+        );
+        request.input.event_kind = Some(EventKind::ChatMessage);
+        request.input.source_class = Some(SourceClass::PublicChat);
+        for good in ["たろう", "john-smith_ab1", "ジョン・スミス"] {
+            request.viewer_name = Some(good.to_owned());
+            assert!(request.validate().is_ok(), "{good}");
+        }
+        let long = "あ".repeat(MAX_VIEWER_NAME_CHARS + 1);
+        for bad in [
+            "", "a", "123", " ab", "a\nb", "<b>", "a:b", "a\"b", "x.com", &long,
+        ] {
+            request.viewer_name = Some(bad.to_owned());
+            assert!(request.validate().is_err(), "{bad:?}");
+        }
+        request.viewer_name = Some("たろう".to_owned());
+        request.input.event_kind = Some(EventKind::SpeechInput);
+        request.input.source_class = Some(SourceClass::Speech);
+        assert!(request.validate().is_err());
     }
 }

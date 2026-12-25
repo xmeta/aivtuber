@@ -581,6 +581,26 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
         app = app.with_session_log(log);
     }
+    // #633: whether the AI is told viewers' display names. Composed only when the
+    // launcher names the remembered-choice file; off unless the operator turned
+    // it on in the panel, and without it every name is dropped on arrival.
+    if let Some(settings) = env_path(aivtuber_app::viewer_names::VIEWER_NAMES_SETTINGS_VAR) {
+        app = app.with_viewer_names(aivtuber_app::viewer_names::ViewerNames::from_settings(
+            settings,
+            thinking_leaves_machine,
+        ));
+        if let Some(names) = app.viewer_names_status() {
+            eprintln!(
+                "viewer names: {} (switch in the panel){}",
+                if names.enabled { "on" } else { "off" },
+                if names.enabled && names.thinking_remote {
+                    ", sent to a cloud model with the reply they belong to"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
     // #321: the memory export needs the writer's live entries, so the endpoint
     // holds `memory.admin` only when the writer is composed.
     let (operator_server, mut operator_receiver) = OperatorControlServer::with_options(
@@ -611,6 +631,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             initiative_control: generative_composed,
             // #463: `session_log.control` only when the session log is composed.
             session_log_control: app.session_log_composed(),
+            // #633: `viewer_names.control` only when the switch is composed.
+            viewer_names_control: app.viewer_names_composed(),
         },
     )?;
     let operator_ingress = operator_server.ingress();

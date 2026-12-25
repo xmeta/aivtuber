@@ -67,6 +67,7 @@ mod thinking_warmup;
 mod tool_execution;
 pub mod topics;
 mod tts_sidecar;
+pub mod viewer_names;
 mod voice_control;
 mod voice_turns;
 mod voicevox_bridge;
@@ -1375,6 +1376,8 @@ where
     voice_turns: VoiceTurns,
     /// Text-free repeated-phrase measurement and initiative refusal (#89).
     repeat_guard: repeat_guard::RepeatGuard,
+    /// Display names waiting for their one reply (#633); `None` drops them all.
+    viewer_names: Option<viewer_names::ViewerNames>,
     max_dispatch_lateness_ms: u64,
     interaction_deadlines: InteractionDeadlinePolicy,
     /// Generative resource budget governor (issue #69); `None` when the
@@ -1470,6 +1473,7 @@ where
             recent_replies: RecentReplies::default(),
             voice_turns: VoiceTurns::default(),
             repeat_guard: repeat_guard::RepeatGuard::random(),
+            viewer_names: None,
             max_dispatch_lateness_ms,
             interaction_deadlines: InteractionDeadlinePolicy::default(),
             budget: None,
@@ -1919,6 +1923,10 @@ where
     ) {
         // #87: what the performer says on its own is not a conversation turn.
         if event.kind == aivtuber_domain::EventKind::TimerTick {
+            return;
+        }
+        // #633: a reply that may name a viewer, in any spelling, is no memory.
+        if self.reply_had_viewer_name(&event.event_id) {
             return;
         }
         let Some(mut writer) = self.memory_writer.take() else {
@@ -3398,6 +3406,7 @@ where
         // thread ring, whether or not a memory store is composed.
         if let Some((source, actor)) = permit.actor() {
             self.erase_recent_turns_actor(source, actor);
+            self.erase_viewer_name(source, actor);
         }
         let Some(adaptation) = self.adaptation.as_mut() else {
             return Ok(None);
@@ -3570,6 +3579,7 @@ where
             speech_freshness: self.performer.speech_freshness().metrics(),
             chat_burst: self.chat_burst_metrics(),
             donations: self.donation_metrics(),
+            viewer_names_held: self.viewer_names_held(),
         }
     }
 
@@ -3631,9 +3641,11 @@ where
             });
         }
 
-        let event = self.security.pop_content().ok_or_else(|| {
+        let mut event = self.security.pop_content().ok_or_else(|| {
             AppError::Routing("queued content was unavailable for dispatch".to_owned())
         })?;
+        // #633: the display name leaves the event before anything reads it.
+        self.take_viewer_name(&mut event, at_ms);
         // #87: chat or speech restarts the idle clock and cancels a pending
         // idle initiative before anything else can wait behind it.
         self.note_content_arrival(event.kind, at_ms);
@@ -4647,6 +4659,8 @@ where
         // #88 / #90 S2: closed-vocabulary scene for the Reflex and Thinking
         // context, and at most one untrusted screen caption for Thinking.
         self.attach_scene_context(&mut route, scene, at_ms);
+        // #633: the display name, in the reply to that viewer only.
+        self.attach_viewer_name(&event, &mut route, at_ms);
         // #79 S2: the typed crowd summary, when this reply stands for a crowd.
         self.attach_crowd_context(&mut route);
         // #80 S1: the performer's own recent turns, for recall questions.
@@ -5528,7 +5542,11 @@ where
                 self.performer
                     .assets_mut()
                     .note_hot_use(&playback.asset_id, at_ms);
-                if let Some(adaptation) = self.adaptation.as_mut() {
+                // #633: a reply that may say a viewer's name is for that viewer;
+                // without a recorded use it is never promoted to a file.
+                if !self.reply_had_viewer_name(event_id)
+                    && let Some(adaptation) = self.adaptation.as_mut()
+                {
                     adaptation.engine.record_use(&asset);
                 }
             }
@@ -5819,6 +5837,7 @@ where
     }
 
     pub fn tick(&mut self, now_ms: u64) {
+        self.prune_viewer_names(now_ms);
         self.drain_phrase_messages(now_ms);
         self.drain_generation_completions(now_ms);
         self.drain_shadow_completions();
@@ -6309,6 +6328,10 @@ where
         if let Some(text) = asset.speech.as_ref().and_then(|s| s.text.as_deref()) {
             self.caption.started(command.generation);
             self.show_caption(Some(text));
+            // #633: what is kept of a reply never names the viewer.
+            // It stays known until the whole reply was heard, however long it is.
+            let text = &self.without_viewer_name(&command.event_id, text);
+            self.note_viewer_name_heard(&command.event_id, command.at_ms);
             self.recent_replies.record(&command.event_id, text);
             self.note_recent_turn(&command.event_id, text, command.at_ms);
             let generated = asset
@@ -6326,7 +6349,13 @@ where
             // Measure only: a spoken phrase is never refused here (#89 S1).
             let repeat = self.repeat_guard.record_spoken(text, origin, command.at_ms);
             // #463: the same text and verdict, when the operator opted in.
-            self.session_log_phrase(&command.event_id, generated, text, repeat, command.at_ms);
+            // #633: the file never gets the words of a reply that was given a name.
+            let logged = if generated && self.reply_had_viewer_name(&command.event_id) {
+                viewer_names::NAMED_REPLY_LOG_TEXT
+            } else {
+                text
+            };
+            self.session_log_phrase(&command.event_id, generated, logged, repeat, command.at_ms);
         }
     }
 

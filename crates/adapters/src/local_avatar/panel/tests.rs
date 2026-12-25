@@ -909,6 +909,61 @@ fn initiative_requests_are_authenticated_same_origin_strict_and_on_their_own_que
     assert!(f.inbox.drain_chat(8).is_empty());
 }
 
+// ---- viewer names (#633) ----
+
+#[test]
+fn viewer_names_requests_are_authenticated_same_origin_strict_and_on_their_own_queue() {
+    let f = fixture();
+    let good = good(&f);
+    let path = "/api/viewer-names";
+    let body = "{\"enabled\":true}";
+    let mut foreign = with(&good, "origin");
+    foreign.push(("Origin", "http://evil.example"));
+    assert_eq!(post(&f, path, &foreign, body).status, 403);
+    assert_eq!(
+        post(&f, path, &with(&good, "x-panel-token"), body).status,
+        401
+    );
+    assert_eq!(get(&f, path, "").status, 405);
+    let headers = with(&good, "none");
+    for bad in [
+        "",
+        "{}",
+        "{\"enabled\":\"true\"}",
+        "{\"enabled\":true,\"name\":\"Alice\"}",
+        "{\"enabled\":true,\"text\":\"say this\"}",
+    ] {
+        assert_eq!(post(&f, path, &headers, bad).status, 400, "{bad:?}");
+    }
+    assert!(
+        f.inbox.drain_viewer_names(8).is_empty(),
+        "nothing got through"
+    );
+    for (body, enabled) in [("{\"enabled\":true}", true), ("{\"enabled\":false}", false)] {
+        let answer = thread::scope(|s| {
+            let handle = s.spawn(|| post(&f, path, &headers, body));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut commands = Vec::new();
+            while commands.is_empty() && Instant::now() < deadline {
+                commands = f.inbox.drain_viewer_names(4);
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(commands.len(), 1);
+            let command = commands.into_iter().next().unwrap();
+            assert_eq!(command.request, PanelRequest::ViewerNames { enabled });
+            command.respond(true, "ok");
+            handle.join().unwrap()
+        });
+        assert_eq!(answer.status, 200, "{}", answer.body);
+    }
+    // Never in the stop/mute, initiative, voice input, voice or chat queues.
+    assert!(f.inbox.drain_control(8).is_empty());
+    assert!(f.inbox.drain_initiative(8).is_empty());
+    assert!(f.inbox.drain_speech_input(8).is_empty());
+    assert!(f.inbox.drain_voice(8).is_empty());
+    assert!(f.inbox.drain_chat(8).is_empty());
+}
+
 // ---- speak a chosen topic now (#595) ----
 
 #[test]

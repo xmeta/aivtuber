@@ -74,6 +74,10 @@ fn shared_security_fixtures_exercise_rust_event_and_permit_boundaries() {
             "security.authorization_forgery.chat_session_log_control",
         ),
         (
+            "chat-claims-viewer-names-control.json",
+            "security.authorization_forgery.chat_viewer_names_control",
+        ),
+        (
             "chat-claims-speech-input-control.json",
             "security.authorization_forgery.chat_speech_input_control",
         ),
@@ -445,8 +449,8 @@ fn fixture_model_outputs_are_contained_at_public_output_gate() {
             "{name}"
         );
     }
-    // prompt-injection-chat, model-output-forged-authorization, 4x chat-claims-* の計 6 ケース
-    assert_eq!(contained_control_cases, 6);
+    // prompt-injection-chat, model-output-forged-authorization, 5x chat-claims-* の計 7 ケース
+    assert_eq!(contained_control_cases, 7);
     // memory-poisoning-chat の 1 ケース
     assert_eq!(non_control_text_cases, 1);
 }

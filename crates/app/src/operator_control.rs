@@ -199,6 +199,10 @@ pub struct OperatorStatusSnapshot {
     /// writes and counters. Never any logged text. Absent unless composed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_log: Option<crate::SessionLogStatus>,
+    /// Whether the AI is given viewers' display names (#633): the switch and
+    /// counters, never a name. Absent unless composed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_names: Option<crate::viewer_names::ViewerNamesStatus>,
     /// The thinking cue (#82 S1): counters only, never text. Absent unless
     /// composed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,6 +281,7 @@ impl OperatorStatusSnapshot {
             initiative: app.initiative_status(),
             repeats: Some(app.repeat_status()),
             session_log: app.session_log_status(),
+            viewer_names: app.viewer_names_status(),
             thinking_cue: app.thinking_cue_status(),
         }
     }
@@ -384,6 +389,8 @@ pub struct OperatorEndpointOptions {
     pub initiative_control: bool,
     /// The session conversation log is composed (#463): `session_log.control`.
     pub session_log_control: bool,
+    /// The viewer-name switch is composed (#633): `viewer_names.control`.
+    pub viewer_names_control: bool,
 }
 
 /// Authenticated operator control endpoint.
@@ -445,6 +452,7 @@ impl OperatorControlServer {
             memory_seed_edit,
             initiative_control,
             session_log_control,
+            viewer_names_control,
         } = options;
         let name = name.trim();
         if name.is_empty() {
@@ -504,6 +512,11 @@ impl OperatorControlServer {
             // actions can mint it. It switches recording and deletes saved
             // logs; it cannot read a log or say what is logged.
             capabilities.insert(aivtuber_domain::Capability::SessionLogControl);
+        }
+        if viewer_names_control {
+            // `viewer_names.control` is held only so the panel's switch can
+            // mint it. It cannot read a name.
+            capabilities.insert(aivtuber_domain::Capability::ViewerNamesControl);
         }
         if memory_export || memory_seed_edit {
             // `memory.admin` is held only so `memory.export` and the
@@ -827,6 +840,12 @@ fn is_session_log_action(action: &str) -> bool {
     )
 }
 
+/// The viewer-name switch (#633), under `viewer_names.control`. Panel only,
+/// because the panel is where the cloud notice is shown.
+fn is_viewer_names_action(action: &str) -> bool {
+    matches!(action, "viewer_names.enable" | "viewer_names.disable")
+}
+
 /// The memory seed actions (#402), both under the existing `memory.admin`. The
 /// operator endpoint (`aivtuberctl`) and the panel may send both; nothing else
 /// that holds `memory.admin` (export, erase) is reachable from the panel.
@@ -877,6 +896,7 @@ pub fn apply_operator_action<R: RoutePlanner>(
         && !is_initiative_action(action)
         && !is_initiative_speak_action(action)
         && !is_session_log_action(action)
+        && !is_viewer_names_action(action)
         && !is_memory_seed_action(action)
     {
         let detail = format!("unknown action {action}");
@@ -969,6 +989,8 @@ fn apply_with_presented_secret<R: RoutePlanner>(
         "initiative.control".to_owned()
     } else if is_session_log_action(action) {
         "session_log.control".to_owned()
+    } else if is_viewer_names_action(action) {
+        "viewer_names.control".to_owned()
     } else if action == "panel.url" {
         // No new capability: the operator endpoint's own `performer.stop`.
         "panel.url".to_owned()
@@ -1149,6 +1171,27 @@ fn apply_with_presented_secret<R: RoutePlanner>(
         // The detail is a fixed phrase (never a path), so the audit record
         // carries the action and its outcome only.
         return match app.configure_session_log(command.authority(), action) {
+            Ok(detail) => {
+                app.audit_operator_action(&request_id, action, &detail, true);
+                OperatorResponse {
+                    request_id,
+                    ok: true,
+                    detail,
+                    status: None,
+                    memory_export: None,
+                    persona: None,
+                    panel_url: None,
+                }
+            }
+            Err(detail) => {
+                app.audit_operator_action(&request_id, action, &detail, false);
+                rejection(&request_id, &detail)
+            }
+        };
+    }
+
+    if is_viewer_names_action(action) {
+        return match app.configure_viewer_names(command.authority(), action) {
             Ok(detail) => {
                 app.audit_operator_action(&request_id, action, &detail, true);
                 OperatorResponse {
