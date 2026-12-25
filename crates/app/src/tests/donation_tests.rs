@@ -22,6 +22,9 @@ struct ThankingThinking {
 impl ThinkingEngine for ThankingThinking {
     fn generate<'a>(&'a self, request: &'a ThinkingRequest) -> EngineFuture<'a, GeneratedReply> {
         Box::pin(async move {
+            // Long enough that a line sent right after a donation always finds
+            // its reply still being generated.
+            std::thread::sleep(Duration::from_millis(40));
             let mut requests = self.requests.lock().expect("requests");
             requests.push(request.clone());
             Ok(GeneratedReply {
@@ -102,7 +105,8 @@ fn run_until_idle(rig: &mut LocalRig, from_ms: u64) -> u64 {
                     aivtuber_scheduler::Status::Queued | aivtuber_scheduler::Status::Playing
                 )
             });
-            if !speaking && rig.app.donation_metrics().waiting == 0 {
+            let metrics = rig.app.donation_metrics();
+            if !speaking && metrics.waiting + metrics.in_progress == 0 {
                 return now_ms;
             }
             now_ms += 50;
@@ -159,7 +163,8 @@ fn a_burst_of_donations_is_thanked_one_by_one_in_order() {
         assert_eq!(spoken(&rig).len(), 5);
         assert_eq!(rig.app.generation_fallback_counts().superseded, 0);
         let metrics = rig.app.donation_metrics();
-        assert_eq!((metrics.received, metrics.lost()), (5, 0));
+        assert_eq!((metrics.received, metrics.answered), (5, 5));
+        assert_eq!(metrics.lost(), 0);
     }
 }
 
@@ -183,6 +188,7 @@ fn a_flood_of_donations_stays_bounded_and_every_one_is_accounted() {
     let metrics = rig.app.donation_metrics();
     assert_eq!(metrics.waiting, 0);
     assert_eq!(metrics.expired, DONATION_QUEUE_CAPACITY as u64);
+    assert_eq!(metrics.in_progress, 1);
     assert_eq!(metrics.lost() + 1, metrics.received);
 }
 
@@ -199,7 +205,10 @@ fn an_operator_stop_empties_the_donation_queue() {
         )
         .expect("operator stop");
     let metrics = rig.app.donation_metrics();
-    assert_eq!((metrics.waiting, metrics.cancelled), (0, 2));
+    assert_eq!(
+        (metrics.waiting, metrics.in_progress, metrics.cancelled),
+        (0, 0, 3)
+    );
     run_until_idle(&mut rig, 10);
     assert!(requests.lock().expect("requests").len() <= 1);
 }
@@ -228,4 +237,187 @@ fn a_failed_model_still_reacts_to_a_donation() {
     play_out(&mut rig.app);
     assert!(!rig.avatar.lock().expect("avatar").is_empty());
     assert_eq!(rig.app.generation_fallback_counts().visible, 1);
+}
+
+/// One content line of `kind` through the ordinary ingress.
+fn say(rig: &mut LocalRig, id: u64, kind: EventKind, text: &str, at_ms: u64) {
+    let mut event = chat_event(id);
+    event.kind = kind;
+    if kind == EventKind::SpeechInput {
+        event.source_class = SourceClass::Speech;
+    }
+    event.payload = BTreeMap::from([("text".to_owned(), json!(text))]);
+    let raw = serde_json::to_vec(&event).expect("event json");
+    let outcome = rig
+        .app
+        .process_content_bytes(&raw, at_ms, id)
+        .expect("content");
+    assert_eq!(outcome.admission, ContentAdmitDecision::Queued);
+}
+
+fn asked(requests: &Arc<Mutex<Vec<ThinkingRequest>>>) -> Vec<String> {
+    requests
+        .lock()
+        .expect("requests")
+        .iter()
+        .map(|request| request.input.text.clone())
+        .collect()
+}
+
+#[test]
+fn a_thank_you_replaced_before_it_was_heard_is_given_later() {
+    // The streamer's own speech, and chat without the burst lane, take the one
+    // generation slot from a donation that is still being generated.
+    for kind in [EventKind::SpeechInput, EventKind::ChatMessage] {
+        for mode in [
+            PhraseMode::Buffered,
+            PhraseMode::Phrased(PhraseConfig::default()),
+        ] {
+            let (mut rig, requests) = rig_with_mode(mode);
+            donate(&mut rig, 1, "super_chat", "応援", 0);
+            say(&mut rig, 2, kind, "ところで", 1);
+            run_until_idle(&mut rig, 2);
+            assert_eq!(asked(&requests).last().expect("asked"), "応援", "{kind:?}");
+            let metrics = rig.app.donation_metrics();
+            assert_eq!((metrics.retried, metrics.answered), (1, 1), "{kind:?}");
+            assert_eq!(metrics.lost(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_donation_replaced_twice_is_counted_as_unanswered() {
+    let (mut rig, _) = rig();
+    donate(&mut rig, 1, "super_chat", "", 0);
+    say(&mut rig, 2, EventKind::SpeechInput, "一回目", 1);
+    let give_up = Instant::now() + Duration::from_secs(20);
+    // Turn the loop until the retry is in flight, then speak over it again.
+    let mut now_ms = 2;
+    while rig.app.donation_metrics().retried == 0 || rig.app.donation_metrics().in_progress == 0 {
+        rig.app.tick(now_ms);
+        rig.app.service_donations(now_ms, 7).expect("retry");
+        now_ms += 1;
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(Instant::now() < give_up, "no retry");
+    }
+    say(&mut rig, 3, EventKind::SpeechInput, "二回目", now_ms);
+    run_until_idle(&mut rig, now_ms + 1);
+    let metrics = rig.app.donation_metrics();
+    assert_eq!((metrics.answered, metrics.unanswered), (0, 1));
+    assert_eq!(metrics.lost(), 1);
+}
+
+#[test]
+fn donations_are_accounted_when_the_operator_mutes() {
+    let (mut rig, requests) = rig();
+    // The first is being generated when the operator mutes; mute is final
+    // until a restart, so neither can be thanked aloud.
+    donate(&mut rig, 1, "super_chat", "一", 0);
+    let mute = super::chat_burst_tests::command(Capability::PerformerMute, "performer.mute");
+    rig.app.handle_control(&mute, 1).expect("mute");
+    donate(&mut rig, 2, "super_chat", "二", 2);
+    wait_until_quiescent(&mut rig.app);
+    rig.app.service_donations(3, 3).expect("muted");
+    // The mute may cancel the first before its worker even starts.
+    assert!(!asked(&requests).contains(&"二".to_owned()));
+    assert_eq!(rig.app.donation_metrics().waiting, 2);
+
+    rig.app
+        .service_donations(DONATION_MAX_WAIT_MS + 3, 4)
+        .expect("expiry");
+    let metrics = rig.app.donation_metrics();
+    assert_eq!((metrics.answered, metrics.expired), (0, 2));
+}
+
+#[test]
+fn a_new_donation_never_overtakes_a_waiting_one() {
+    let (mut rig, requests) = rig();
+    for id in 1..=2 {
+        donate(&mut rig, id, "super_chat", &format!("{id}"), 0);
+    }
+    // The first reply ends completely; nobody has served the queue yet.
+    wait_until_quiescent(&mut rig.app);
+    for now_ms in (0..30_000).step_by(50) {
+        rig.app.tick(now_ms);
+    }
+    donate(&mut rig, 3, "super_chat", "3", 30_000);
+    run_until_idle(&mut rig, 30_001);
+    assert_eq!(asked(&requests), ["1", "2", "3"]);
+}
+
+#[test]
+fn a_viewer_erase_removes_their_waiting_donation() {
+    let (mut rig, requests) = rig();
+    donate(&mut rig, 1, "super_chat", "先のコメント", 0);
+    donate(&mut rig, 2, "super_chat", "消してほしい", 1);
+    say(&mut rig, 3, EventKind::ChatMessage, "!forgetme", 2);
+    let metrics = rig.app.donation_metrics();
+    assert_eq!((metrics.waiting, metrics.erased), (0, 1));
+    run_until_idle(&mut rig, 3);
+    assert_eq!(asked(&requests), ["先のコメント"]);
+}
+
+#[test]
+fn a_waiting_donation_passes_the_content_gate_again() {
+    let (mut rig, requests) = rig();
+    donate(&mut rig, 1, "super_chat", "一", 0);
+    donate(&mut rig, 2, "super_chat", "二", 1);
+    rig.app
+        .security
+        .set_ingress_policy(aivtuber_runtime::IngressPolicy::new(
+            aivtuber_domain::TrustLevel::Untrusted,
+            &[SourceClass::PublicChat],
+        ));
+    run_until_idle(&mut rig, 2);
+    assert_eq!(asked(&requests), ["一"]);
+    assert_eq!(rig.app.donation_metrics().refused, 1);
+}
+
+#[test]
+fn with_the_burst_lane_chat_yields_to_a_waiting_donation() {
+    let (mut rig, requests) = rig();
+    rig.app = rig
+        .app
+        .with_chat_burst(ChatBurstConfig::default())
+        .expect("burst lane");
+    donate(&mut rig, 1, "super_chat", "一", 0);
+    donate(&mut rig, 2, "super_chat", "二", 1);
+    wait_until_quiescent(&mut rig.app);
+    for now_ms in (0..30_000).step_by(50) {
+        rig.app.tick(now_ms);
+    }
+    // The performer is free, but the second donation is still waiting.
+    say(&mut rig, 3, EventKind::ChatMessage, "こんにちは", 30_000);
+    assert_eq!(asked(&requests), ["一"]);
+    run_until_idle(&mut rig, 30_001);
+    assert_eq!(asked(&requests), ["一", "二"]);
+    assert_eq!(rig.app.generation_fallback_counts().superseded, 0);
+}
+
+#[test]
+fn a_pack_without_thank_you_lines_still_reacts() {
+    let pack = std::env::temp_dir().join(format!("aivtuber-632-pack-{}", std::process::id()));
+    std::fs::create_dir_all(&pack).expect("temp pack");
+    for entry in std::fs::read_dir(pack_root().join("descriptors")).expect("descriptors") {
+        let path = entry.expect("entry").path();
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        if !name.starts_with("crowd-celebration") {
+            std::fs::copy(&path, pack.join(&name)).expect("copy descriptor");
+        }
+    }
+    let mut rig = local_rig_with_pack(
+        refused_endpoint(),
+        Duration::from_secs(2),
+        PhraseMode::Buffered,
+        &pack,
+    );
+    donate(&mut rig, 1, "super_chat", "", 0);
+    wait_until_quiescent(&mut rig.app);
+    let _ = std::fs::remove_dir_all(&pack);
+    assert_eq!(rig.app.generation_fallback_counts().visible, 1);
+    assert_eq!(rig.app.donation_metrics().answered, 1);
 }

@@ -3377,6 +3377,10 @@ where
         if let (Some(lane), Some((source, actor))) = (self.chat_burst.as_mut(), permit.actor()) {
             lane.erase_actor(source, actor, now_ms);
         }
+        // #632: the same holds for a donation that is waiting its turn.
+        if let Some((source, actor)) = permit.actor() {
+            self.donations.erase_actor(source, actor);
+        }
         // #80: the viewer's label and the turns that answered them leave the
         // thread ring, whether or not a memory store is composed.
         if let Some((source, actor)) = permit.actor() {
@@ -3743,7 +3747,14 @@ where
             generative.cancellation.cancel_for_event(&event);
         }
         let handled =
-            self.handle_event(event, at_ms, seed, interaction_deadline, provider_deadline)?;
+            self.handle_event(event, at_ms, seed, interaction_deadline, provider_deadline);
+        if !handled
+            .as_ref()
+            .is_ok_and(|handled| handled.deferred_generation)
+        {
+            self.donation_dispatch_ended(&event_id);
+        }
+        let handled = handled?;
         self.tick(at_ms);
         if !handled.deferred_generation {
             self.record_handled_event(&event_id, &handled, at_ms);
@@ -3947,29 +3958,41 @@ where
     /// #81 会話フロア、#88 信頼されたシーン割り込み可否）のみから構築し、
     /// イベントフィールドは一切入力にしない。
     fn reply_availability(&self, now_ms: u64) -> ReplyAvailability {
+        match self.performer_busy_cause(now_ms) {
+            Some(cause) => ReplyAvailability::Busy(cause),
+            // #632: a waiting donation speaks next; a chat reply started now
+            // would only be cut off by it.
+            None if self.donations.waiting() > 0 => ReplyAvailability::Busy(BusyCause::Speaking),
+            None => ReplyAvailability::Available,
+        }
+    }
+
+    /// Why the performer cannot take a reply now, from trusted runtime state
+    /// only; `None` when it can.
+    fn performer_busy_cause(&self, now_ms: u64) -> Option<BusyCause> {
         if self.security.is_muted() {
-            ReplyAvailability::Busy(BusyCause::Muted)
+            Some(BusyCause::Muted)
         } else if self.performer.scheduler().speech_lifecycle().metrics().live > 0
             && !self.only_initiative_tail_speaking()
         {
-            ReplyAvailability::Busy(BusyCause::Speaking)
+            Some(BusyCause::Speaking)
         } else if self
             .generative
             .as_ref()
             .is_some_and(GenerativeRuntime::is_generating)
         {
-            ReplyAvailability::Busy(BusyCause::Generating)
+            Some(BusyCause::Generating)
         } else if self.floor_holds_reply(now_ms) {
-            ReplyAvailability::Busy(BusyCause::FloorHeld)
+            Some(BusyCause::FloorHeld)
         } else if self.scene.as_ref().is_some_and(|scene| {
             scene.scheduling_interruptibility(now_ms) == Interruptibility::Uninterruptible
         }) {
             // #88: only a trusted scene source (the operator's OBS table, rank
             // 1 to 3) can say so; a perceived scene yields `unknown` here by
             // construction and never reaches this branch.
-            ReplyAvailability::Busy(BusyCause::SceneProtected)
+            Some(BusyCause::SceneProtected)
         } else {
-            ReplyAvailability::Available
+            None
         }
     }
 
@@ -3995,7 +4018,8 @@ where
         match offer {
             chat_burst::Offer::Bypass(event) => {
                 // Not a batchable chat comment (donation, game event, ...): the
-                // unchanged per-event path, never held and never deferred.
+                // unchanged per-event path, never held and never deferred here
+                // (a donation that must wait was queued before this lane, #632).
                 current =
                     Some(self.dispatch_admitted_event(event, at_ms, seed, interaction_started));
             }
@@ -5249,9 +5273,12 @@ where
             if let Some(run) = phrased_run
                 && run.first_handled
             {
+                let event_id = completion.request.source_event.event_id.clone();
+                let spoken = run.has_committed();
                 // Phrase 0 was already observed (committed or refused at the
                 // commit boundary): the final completion only closes the reply.
                 self.complete_phrased_reply(completion, run);
+                self.donation_generation_ended(&event_id, spoken);
                 continue;
             }
 
@@ -5371,6 +5398,7 @@ where
                     generative.note_cancelled_or_stale();
                     generative.finish(completion.generation_id, &event_id);
                 }
+                self.donation_generation_ended(&event_id, false);
                 continue;
             }
 
@@ -5446,6 +5474,7 @@ where
             if let Some(generative) = self.generative.as_mut() {
                 generative.finish(completion.generation_id, &event_id);
             }
+            self.donation_generation_ended(&event_id, false);
         }
     }
 

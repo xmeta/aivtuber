@@ -4,7 +4,7 @@ use aivtuber_app::{
 };
 use std::time::Instant;
 
-/// One line whenever a donation ended without a reply attempt (#632). Counts
+/// One line whenever a donation ended without any reaction (#632). Counts
 /// only: no amount, comment or viewer.
 pub(crate) fn report_donation_losses(metrics: DonationMetrics, last_lost: &mut u64) {
     if metrics.lost() == *last_lost {
@@ -12,13 +12,16 @@ pub(crate) fn report_donation_losses(metrics: DonationMetrics, last_lost: &mut u
     }
     *last_lost = metrics.lost();
     eprintln!(
-        "donations: received={} waiting={} dropped_full={} expired={} refused={} cancelled={}",
+        "donations: received={} answered={} waiting={} unanswered={} dropped_full={} expired={} refused={} cancelled={} erased={}",
         metrics.received,
+        metrics.answered,
         metrics.waiting,
+        metrics.unanswered,
         metrics.dropped_full,
         metrics.expired,
         metrics.refused,
-        metrics.cancelled
+        metrics.cancelled,
+        metrics.erased
     );
 }
 
