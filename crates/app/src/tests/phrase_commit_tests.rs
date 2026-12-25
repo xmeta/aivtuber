@@ -1581,3 +1581,25 @@ fn a_chat_reply_that_repeats_is_committed_and_only_counted() {
     assert_eq!(status.suppressed_repeat, 0);
     assert_eq!(status.by_origin[0], ("chat_reply".to_owned(), 2, 1, 0));
 }
+
+#[test]
+fn speech_in_the_gap_of_an_initiative_takes_its_caption_down_at_once() {
+    let (units, _summary) = make_units(&chat_event(30));
+    let mut rig = rig_with(phrased(), "unused", PhraseTts::new());
+    let avatar = RecordingAvatar::default();
+    let captions = Arc::clone(&avatar.captions);
+    rig.app.avatar = Box::new(avatar);
+    let event = with_pending_initiative(&mut rig);
+    let _token = register_run(&mut rig, &event);
+    let first = units.into_iter().next().unwrap();
+    let text = first.display_text().to_owned();
+    send(&rig, message(first, allow(&text)));
+    rig.app.tick(45_000);
+    // Phrase one is over and phrase two has not arrived: nothing is scheduled.
+    let gap = 45_000 + duration_of(&text) + 100;
+    rig.app.tick(gap);
+    assert_eq!(*captions.lock().unwrap(), [text.as_str()]);
+    rig.app
+        .note_content_arrival(aivtuber_domain::EventKind::SpeechInput, gap + 10);
+    assert_eq!(*captions.lock().unwrap(), [text.as_str(), ""]);
+}

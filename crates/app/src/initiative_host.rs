@@ -661,8 +661,10 @@ where
             if let Some(generation) = stop.playing.first().map(|plan| plan.generation) {
                 let _ = self.reset_avatar_neutral(generation, at_ms);
             }
-            self.drop_lingering_caption(at_ms);
         }
+        // Also when nothing was queued: the next phrase may still have been in
+        // synthesis when the run was abandoned.
+        self.drop_lingering_caption(at_ms);
     }
 
     /// Chat or speech was admitted: restart the idle clock and yield.
