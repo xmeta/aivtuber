@@ -272,7 +272,11 @@ fn push_common(t: &mut String, paths: &Paths, voice: &TtsVoice) {
     push(t, "AIVTUBER_PANEL_PAGE_DIR", &p(&paths.avatar_page_dir));
     t.push_str("\n# untrusted-input ceiling\n");
     push(t, "AIVTUBER_INGRESS_MAX_TRUST", "untrusted");
-    push(t, "AIVTUBER_INGRESS_SOURCE_CLASSES", "public_chat,speech");
+    push(
+        t,
+        "AIVTUBER_INGRESS_SOURCE_CLASSES",
+        "public_chat,donation,speech",
+    );
 }
 
 /// The `hybrid` profile's env file (issue #366): the local stack with the
@@ -535,6 +539,12 @@ mod tests {
             secrets.pseudonym_key_hex
         );
         assert_eq!(map["AIVTUBER_PANEL"], "true");
+        // #632: without `donation` the app refuses every Super Chat.
+        assert_eq!(map["AIVTUBER_INGRESS_MAX_TRUST"], "untrusted");
+        assert_eq!(
+            map["AIVTUBER_INGRESS_SOURCE_CLASSES"],
+            "public_chat,donation,speech"
+        );
         assert_eq!(map["AIVTUBER_PANEL_PORT"], PANEL_PORT.to_string());
         assert_eq!(map["AIVTUBER_PANEL_PAGE_DIR"], "/r/page");
         assert!(!map.keys().any(|k| k.starts_with("AIVTUBER_PANEL_BIND")));

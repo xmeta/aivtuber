@@ -594,6 +594,11 @@ impl SecurityRuntime {
         self.ingress_policy = policy;
     }
 
+    /// The operator-owned ingress ceiling in force.
+    pub fn ingress_policy(&self) -> IngressPolicy {
+        self.ingress_policy
+    }
+
     /// Records rejected for exceeding the ingress ceiling since startup.
     pub fn ingress_policy_rejected(&self) -> u64 {
         self.ingress_policy_rejected

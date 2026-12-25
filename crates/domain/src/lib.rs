@@ -29,12 +29,12 @@ mod voice_settings;
 
 pub use avatar::Viseme;
 pub use context::{
-    EpistemicClass, MAX_RECENT_ITEMS, MAX_RETRIEVAL_CANDIDATES, MAX_SNAPSHOT_STRING_BYTES,
-    MAX_THINKING_CONTEXT_BYTES, MAX_THINKING_CONTEXT_ITEMS, MAX_THINKING_TEXT_BYTES,
-    PerformerSnapshot, PrivacyClass, REFLEX_CONTEXT_SCHEMA_VERSION, REFLEX_REQUEST_SCHEMA_VERSION,
-    RecentInteractionSnapshot, ReflexContext, ReflexRequest, RetrievalCandidateContext,
-    RetrievalSnapshot, StreamSnapshot, THINKING_REQUEST_SCHEMA_VERSION, ThinkingContent,
-    ThinkingContextSource, ThinkingRequest,
+    DonationContext, DonationKind, EpistemicClass, MAX_DONATION_AMOUNT_BYTES, MAX_RECENT_ITEMS,
+    MAX_RETRIEVAL_CANDIDATES, MAX_SNAPSHOT_STRING_BYTES, MAX_THINKING_CONTEXT_BYTES,
+    MAX_THINKING_CONTEXT_ITEMS, MAX_THINKING_TEXT_BYTES, PerformerSnapshot, PrivacyClass,
+    REFLEX_CONTEXT_SCHEMA_VERSION, REFLEX_REQUEST_SCHEMA_VERSION, RecentInteractionSnapshot,
+    ReflexContext, ReflexRequest, RetrievalCandidateContext, RetrievalSnapshot, StreamSnapshot,
+    THINKING_REQUEST_SCHEMA_VERSION, ThinkingContent, ThinkingContextSource, ThinkingRequest,
 };
 pub use control::{
     AuthenticatedControl, AuthenticatedControlCommand, CONTROL_SECRET_LEN, ControlIngressError,

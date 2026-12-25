@@ -11,7 +11,7 @@ use aivtuber_app::{
     audit_pack_readiness, build_audio_output, pump_bounded_records, stt_sidecar_args,
 };
 use aivtuber_asset_store::{AssetStore, RuntimeCompatibility};
-use aivtuber_domain::FloorConfig;
+use aivtuber_domain::{FloorConfig, SourceClass, TrustLevel};
 use aivtuber_reflex::{
     BurstConfig, JevAdapter, JevAdapterConfig, JevApiKey, PolicyConfig, ReflexPipeline,
     SemanticIndex,
@@ -383,6 +383,18 @@ fn run() -> Result<(), Box<dyn Error>> {
             );
         }
         app = app.with_chat_ingress(controller);
+        // #632: env files written before this change list only
+        // `public_chat,speech`. The operator's ceiling is never widened for
+        // them, but refusing every Super Chat must not be a surprise.
+        if !app
+            .security()
+            .ingress_policy()
+            .admits_declared(SourceClass::Donation, TrustLevel::Untrusted)
+        {
+            eprintln!(
+                "chat ingress: NOTICE: Super Chats are refused by AIVTUBER_INGRESS_SOURCE_CLASSES; add donation to the list to answer them"
+            );
+        }
     }
     // #362: the VRM avatar choice. Off unless the launcher names the settings
     // file and the store directory, and the local avatar renderer is composed.
@@ -1129,6 +1141,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut last_speech_stats = SpeechSidecarStats::default();
     let mut last_chat_burst_accounted = 0_u64;
     let mut last_chat_burst_crowd = [0_u64; 7];
+    let mut last_donations_lost = 0_u64;
     let mut last_generation_fallbacks = GenerationFallbackCounts::default();
     let mut sequence_seed = 0_u64;
     let mut next_maintenance_ms = 0_u64;
@@ -1367,6 +1380,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                 );
             }
         }
+        // #632: a waiting donation is thanked before any deferred chat.
+        sequence_seed = sequence_seed.saturating_add(1);
+        if let Err(error) = app.service_donations(now_ms, sequence_seed) {
+            eprintln!("donation reply failed: {error}");
+        }
+        report_donation_losses(app.donation_metrics(), &mut last_donations_lost);
         // Issues #75 S1 / #78 S2: flush a due burst window and dispatch deferred
         // replies once the performer is available. After the operator drain
         // above, so emergency control is never queued behind it.

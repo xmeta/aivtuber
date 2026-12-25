@@ -101,7 +101,7 @@ pub(super) fn play_out(app: &mut ProductionApp<LocalRoutePlanner>) {
 }
 
 /// A loopback endpoint nothing listens on: the connection is refused.
-fn refused_endpoint() -> String {
+pub(super) fn refused_endpoint() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let endpoint = format!(
         "http://{}/v1/responses",
@@ -122,7 +122,7 @@ fn local_rig(endpoint: String, timeout: Duration, mode: PhraseMode) -> LocalRig 
     local_rig_with_pack(endpoint, timeout, mode, &pack_root().join("descriptors"))
 }
 
-fn local_rig_with_pack(
+pub(super) fn local_rig_with_pack(
     endpoint: String,
     timeout: Duration,
     mode: PhraseMode,
@@ -194,7 +194,7 @@ where
     )
 }
 
-fn build_local_rig<Thinking, Tts>(
+pub(super) fn build_local_rig<Thinking, Tts>(
     thinking: Thinking,
     tts: Tts,
     tts_calls: Arc<Mutex<Vec<String>>>,

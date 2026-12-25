@@ -85,6 +85,7 @@ pub(super) fn warmup_request(curated_context: Vec<ThinkingContent>) -> ThinkingR
             candidates: Vec::new(),
         },
         curated_context,
+        donation: None,
     }
 }
 

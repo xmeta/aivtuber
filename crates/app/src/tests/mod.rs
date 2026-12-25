@@ -22,6 +22,7 @@ mod avatar_control_tests;
 mod chat_burst_tests;
 mod chat_ingress_tests;
 mod crowd_routing_tests;
+mod donation_tests;
 mod face_settle_tests;
 mod initiative_tests;
 mod irodori_tts_tests;
