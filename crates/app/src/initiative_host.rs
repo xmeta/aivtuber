@@ -292,7 +292,7 @@ where
         if self
             .initiative_tail
             .as_deref()
-            .is_some_and(|tail| !self.initiative_in_flight(tail))
+            .is_some_and(|tail| !self.reply_in_flight(tail))
         {
             self.initiative_tail = None;
         }
@@ -352,7 +352,8 @@ where
             deferred_pending: self
                 .chat_burst
                 .as_ref()
-                .is_some_and(|lane| lane.pending_deferred() > 0),
+                .is_some_and(|lane| lane.pending_deferred() > 0)
+                || self.donations.waiting() > 0,
         }
     }
 
@@ -380,8 +381,9 @@ where
             && audio.all(|item| PhraseLink::root_event_id(&item.plan.event_id) == tail)
     }
 
-    /// Whether the generation or any of its speech is still in flight.
-    fn initiative_in_flight(&self, event_id: &str) -> bool {
+    /// Whether the generation for `event_id` or any of its speech is still in
+    /// flight.
+    pub(crate) fn reply_in_flight(&self, event_id: &str) -> bool {
         let generating = self.generative.as_ref().is_some_and(|generative| {
             generative.cancellation.active_event_id().as_deref() == Some(event_id)
         });
@@ -403,7 +405,7 @@ where
             return;
         };
         let overdue = now_ms.saturating_sub(since) >= PENDING_BOUND_MS;
-        if self.initiative_in_flight(&id) && !overdue {
+        if self.reply_in_flight(&id) && !overdue {
             return;
         }
         // Phrases staged for the refusal check but never heard are forgotten.

@@ -1,7 +1,29 @@
 use aivtuber_app::{
-    AdapterHealth, GenerationFallbackCounts, RawIngressMetrics, RawIngressMetricsSnapshot,
+    AdapterHealth, DonationMetrics, GenerationFallbackCounts, RawIngressMetrics,
+    RawIngressMetricsSnapshot,
 };
 use std::time::Instant;
+
+/// One line whenever a donation ended without any reaction (#632). Counts
+/// only: no amount, comment or viewer.
+pub(crate) fn report_donation_losses(metrics: DonationMetrics, last_lost: &mut u64) {
+    if metrics.lost() == *last_lost {
+        return;
+    }
+    *last_lost = metrics.lost();
+    eprintln!(
+        "donations: received={} answered={} waiting={} unanswered={} dropped_full={} expired={} refused={} cancelled={} erased={}",
+        metrics.received,
+        metrics.answered,
+        metrics.waiting,
+        metrics.unanswered,
+        metrics.dropped_full,
+        metrics.expired,
+        metrics.refused,
+        metrics.cancelled,
+        metrics.erased
+    );
+}
 
 /// One line per newly counted generation fallback, naming the typed reason
 /// (`timeout`, `unavailable`, `policy_override`, ...) from the closed

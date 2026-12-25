@@ -31,7 +31,7 @@ impl RoutePlanner for CyclingRoute {
     }
 }
 
-fn command(capability: Capability, action: &str) -> AuthenticatedControlCommand {
+pub(super) fn command(capability: Capability, action: &str) -> AuthenticatedControlCommand {
     let secret = [0x47_u8; 32];
     LocalControlIngress::new(
         "local-test",

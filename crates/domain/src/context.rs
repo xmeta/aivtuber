@@ -416,6 +416,75 @@ impl ThinkingContent {
     }
 }
 
+/// Longest rendered [`DonationContext::amount`], in bytes.
+pub const MAX_DONATION_AMOUNT_BYTES: usize = 16;
+
+/// The closed set of paid events a donation can be (#632).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DonationKind {
+    SuperChat,
+    SuperSticker,
+    /// A `chat.donation` whose ingress named no known kind.
+    Donation,
+}
+
+/// The typed facts of one `chat.donation` event for the reply to it (#632).
+///
+/// Holds no viewer text and no viewer identity: the comment stays in
+/// [`ThinkingRequest::input`]. Amount and currency are either both present and
+/// well formed or both absent, so a malformed platform field costs the figure,
+/// never the thank-you.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DonationContext {
+    pub kind: DonationKind,
+    /// Plain decimal digits with at most one point, for example `1000` or `4.99`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+    /// Three upper-case ASCII letters (the ISO 4217 shape), for example `JPY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Whether `input.text` is the viewer's own comment. When `false` it is a
+    /// placeholder written by the runtime.
+    pub has_comment: bool,
+}
+
+impl DonationContext {
+    pub fn validate(&self) -> Result<(), DomainValidationError> {
+        let field = "thinking_request.donation";
+        match (self.amount.as_deref(), self.currency.as_deref()) {
+            (None, None) => Ok(()),
+            (Some(amount), Some(currency)) => {
+                let digits =
+                    |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+                let amount_ok = amount.len() <= MAX_DONATION_AMOUNT_BYTES
+                    && match amount.split_once('.') {
+                        Some((whole, fraction)) => digits(whole) && digits(fraction),
+                        None => digits(amount),
+                    };
+                if !amount_ok {
+                    return Err(DomainValidationError::new(
+                        field,
+                        "amount must be a short plain decimal number",
+                    ));
+                }
+                if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+                    return Err(DomainValidationError::new(
+                        field,
+                        "currency must be three upper-case ASCII letters",
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err(DomainValidationError::new(
+                field,
+                "amount and currency must be given together",
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThinkingRequest {
@@ -424,6 +493,10 @@ pub struct ThinkingRequest {
     pub context: ReflexContext,
     pub retrieval: RetrievalSnapshot,
     pub curated_context: Vec<ThinkingContent>,
+    /// The paid event being answered (#632). Only a `chat.donation` input may
+    /// carry it, so chat text that claims to be a donation never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donation: Option<DonationContext>,
 }
 
 impl ThinkingRequest {
@@ -441,6 +514,7 @@ impl ThinkingRequest {
             context,
             retrieval,
             curated_context,
+            donation: None,
         }
     }
 
@@ -460,6 +534,17 @@ impl ThinkingRequest {
         self.input.validate("thinking_request.input")?;
         self.context.validate()?;
         self.retrieval.validate()?;
+        if let Some(donation) = &self.donation {
+            if self.input.event_kind != Some(EventKind::ChatDonation)
+                || self.input.source_class != Some(SourceClass::Donation)
+            {
+                return Err(DomainValidationError::new(
+                    "thinking_request.donation",
+                    "only a chat.donation input carries a donation",
+                ));
+            }
+            donation.validate()?;
+        }
 
         if self.curated_context.len() > MAX_THINKING_CONTEXT_ITEMS {
             return Err(DomainValidationError::new(
@@ -910,5 +995,46 @@ mod tests {
             request.validate().expect_err("one screen item").field(),
             "thinking_request.curated_context"
         );
+    }
+
+    #[test]
+    fn a_donation_context_is_bounded_and_belongs_to_a_donation_only() {
+        let donation = |amount: Option<&str>, currency: Option<&str>| DonationContext {
+            kind: DonationKind::SuperChat,
+            amount: amount.map(str::to_owned),
+            currency: currency.map(str::to_owned),
+            has_comment: true,
+        };
+        for good in [
+            donation(None, None),
+            donation(Some("1000"), Some("JPY")),
+            donation(Some("4.99"), Some("USD")),
+        ] {
+            assert!(good.validate().is_ok(), "{good:?}");
+        }
+        for bad in [
+            donation(Some("1000"), None),
+            donation(None, Some("JPY")),
+            donation(Some(""), Some("JPY")),
+            donation(Some("1.2.3"), Some("JPY")),
+            donation(Some("-1"), Some("JPY")),
+            donation(Some("12345678901234567"), Some("JPY")),
+            donation(Some("10"), Some("yen")),
+            donation(Some("10"), Some("say hi")),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+
+        let mut request = thinking_request();
+        assert!(
+            !serde_json::to_string(&request)
+                .expect("json")
+                .contains("donation")
+        );
+        request.donation = Some(donation(Some("1000"), Some("JPY")));
+        assert!(request.validate().is_err(), "chat cannot carry a donation");
+        request.input.event_kind = Some(EventKind::ChatDonation);
+        request.input.source_class = Some(SourceClass::Donation);
+        assert!(request.validate().is_ok());
     }
 }

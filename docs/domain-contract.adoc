@@ -130,7 +130,8 @@ A thinking request contains only:
 
 * one explicitly curated current-event `ThinkingContent`;
 * typed performer/stream/recent/retrieval snapshots;
-* a bounded list of explicitly curated context items.
+* a bounded list of explicitly curated context items;
+* for a `chat.donation` input only, one typed `donation` (#632): `kind` (`super_chat`, `super_sticker`, `donation`), `amount` (at most 16 bytes of plain decimal digits) with `currency` (three upper-case letters), both or neither, and `has_comment`. It holds no viewer text or identity. `ThinkingRequest::validate` rejects it on any other input, and it is omitted when absent. Like the rest of the request it is Rust-internal and has no JSON Schema.
 
 Every `ThinkingContent` item carries its source class, trust level, privacy class, optional event provenance, and bounded text. Untrusted viewer content therefore remains marked `untrusted` when it crosses the thinking boundary; constructing the request does not elevate trust.
 

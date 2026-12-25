@@ -328,7 +328,7 @@ Lane choice uses only the structure the normalizer assigned, never what a payloa
 |===
 |Event |Disposition
 |Control or system plane |`Immediate`: never delayed by, queued behind or counted in a batch
-|Content non-chat (donation, game, speech) |`Immediate(NonChatKind)`: existing per-event path
+|Content non-chat (donation, game, speech) |`Immediate(NonChatKind)`: existing per-event path (the app may first queue a donation behind another one, #632)
 |Content plane carrying an authorization claim, an operator kind or an operator source class |`Refused`: content cannot claim a bypass, and the claim is not promoted
 |`chat.message` while chat is quiet |`QuietPassthrough`: no wait, nothing held
 |`chat.message` while bursting |`Batched`
@@ -382,7 +382,7 @@ Metrics (`BurstMetrics`): `ranker_calls_per_comment()` (a per-comment design is 
 
 With `AIVTUBER_CHAT_BURST_MODE=true`, `ProductionApp::with_chat_burst` composes a lane (`crates/app/src/chat_burst.rs`) in front of the per-event path. Without it `process_content_bytes` is exactly the per-event path.
 
-* *Bypass.* Control/system traffic never reaches the lane (content ingress refuses it). A content event that is not a chat message (donation, game, speech) takes the unchanged per-event path at once, even while the performer is busy. Content that claims control authority is refused by admission or by `BurstEngine` and is never promoted.
+* *Bypass.* Control/system traffic never reaches the lane (content ingress refuses it). A content event that is not a chat message (donation, game, speech) takes the unchanged per-event path at once, even while the performer is busy. One exception (#632): a donation waits in its own bounded queue while an earlier donation is being thanked, the floor or scene holds, or the performer is muted (`docs/production-runtime.adoc`), and chat is `Busy` while a donation waits. Content that claims control authority is refused by admission or by `BurstEngine` and is never promoted.
 * *Quiet chat and selected comments* are answered at once when the performer is available, otherwise they wait in a bounded deferred inbox. Replies that the Top-K does not select get their burst terminal outcome and are never spoken.
 * *Local score.* The engine's `local_score_milli` is a deterministic text heuristic (a question scores higher, a short-but-not-trivial comment higher than a one-word reaction, a comment of one or two repeated characters scores zero). It only orders untrusted comments among themselves and cannot buy a bypass or a gate. With `AIVTUBER_CHAT_BURST_RETRIEVAL_SCORE` the heuristic is augmented by the existing semantic index, and a Jev `BatchRanker` can reorder each batch (section 12.8); both are default off, and without them the lane resolves with no ranker exactly as before.
 * *Typed reply timing.* `aivtuber_scheduler::ResponseTiming` is `Immediate`, `WhenAvailable`, `BeforeDeadline` or `NoReply`, carried by a `ResponseDisposition` (earliest time, expiry, supersession key, reason code). It is Rust-internal and `Serialize`-only: no `Deserialize`, no JSON Schema, so it is not a second implicit wire contract. S1 produces `WhenAvailable`; `BeforeDeadline` (a hard deadline that sorts ahead of `WhenAvailable`) is implemented and tested in the inbox for later donation/acknowledgement slices.

@@ -11,6 +11,7 @@ mod chat_ingress;
 mod chibi_bridge;
 mod deadline;
 mod deferred_ack;
+mod donation_queue;
 mod face_settle;
 pub mod initiative;
 mod initiative_host;
@@ -96,6 +97,7 @@ pub use chat_ingress::{
 };
 pub use chibi_bridge::*;
 pub use deadline::*;
+pub use donation_queue::{DONATION_MAX_WAIT_MS, DONATION_QUEUE_CAPACITY, DonationMetrics};
 pub use initiative_host::InitiativeStatus;
 pub use irodori_bridge::*;
 pub use local_voices::{LoadVoice, LoadedVoice, LocalChoice, LocalVoices, SupertonicVoice};
@@ -1320,6 +1322,8 @@ where
     /// Live chat-burst selection and deferred replies (#75 S1, #78 S2); `None`
     /// unless composed, so the default per-event path is unchanged.
     chat_burst: Option<chat_burst::ChatBurstLane>,
+    /// Donations waiting for the reply to an earlier one (#632).
+    donations: donation_queue::DonationQueue,
     /// #79: public-chat comments the audience guard kept from a spoken reply.
     guarded_declined: u64,
     /// #567: command-shaped public chat declined from spoken replies.
@@ -1440,6 +1444,7 @@ where
             speech_barge_in: None,
             speech_input: None,
             chat_burst: None,
+            donations: donation_queue::DonationQueue::default(),
             guarded_declined: 0,
             command_shaped_declined: 0,
             initiative: None,
@@ -3385,6 +3390,10 @@ where
         if let (Some(lane), Some((source, actor))) = (self.chat_burst.as_mut(), permit.actor()) {
             lane.erase_actor(source, actor, now_ms);
         }
+        // #632: the same holds for a donation that is waiting its turn.
+        if let Some((source, actor)) = permit.actor() {
+            self.donations.erase_actor(source, actor);
+        }
         // #80: the viewer's label and the turns that answered them leave the
         // thread ring, whether or not a memory store is composed.
         if let Some((source, actor)) = permit.actor() {
@@ -3560,6 +3569,7 @@ where
             speech_lifecycle: self.performer.scheduler().speech_lifecycle().metrics(),
             speech_freshness: self.performer.speech_freshness().metrics(),
             chat_burst: self.chat_burst_metrics(),
+            donations: self.donation_metrics(),
         }
     }
 
@@ -3695,6 +3705,14 @@ where
         }
         // #463: opt-in session log; a no-op unless the operator turned it on.
         self.session_log_input(&event, at_ms);
+        // #632: a donation never cuts off the thank-you for an earlier one.
+        let Some(event) = self.hold_donation(event, at_ms) else {
+            return Ok(ContentProcessOutcome {
+                admission,
+                playback: None,
+                memory_erasure: None,
+            });
+        };
         if self.chat_burst.is_some() {
             return self.process_through_chat_burst(
                 admission,
@@ -3742,7 +3760,14 @@ where
             generative.cancellation.cancel_for_event(&event);
         }
         let handled =
-            self.handle_event(event, at_ms, seed, interaction_deadline, provider_deadline)?;
+            self.handle_event(event, at_ms, seed, interaction_deadline, provider_deadline);
+        if !handled
+            .as_ref()
+            .is_ok_and(|handled| handled.deferred_generation)
+        {
+            self.donation_dispatch_ended(&event_id);
+        }
+        let handled = handled?;
         self.tick(at_ms);
         if !handled.deferred_generation {
             self.record_handled_event(&event_id, &handled, at_ms);
@@ -3946,29 +3971,43 @@ where
     /// #81 会話フロア、#88 信頼されたシーン割り込み可否）のみから構築し、
     /// イベントフィールドは一切入力にしない。
     fn reply_availability(&self, now_ms: u64) -> ReplyAvailability {
+        match self.performer_busy_cause(now_ms) {
+            Some(cause) => ReplyAvailability::Busy(cause),
+            // #632: a donation that waits or is about to be dispatched speaks
+            // next; a chat reply started now would only be cut off by it.
+            None if self.donations.waiting() > 0 || self.donations.in_progress() => {
+                ReplyAvailability::Busy(BusyCause::Speaking)
+            }
+            None => ReplyAvailability::Available,
+        }
+    }
+
+    /// Why the performer cannot take a reply now, from trusted runtime state
+    /// only; `None` when it can.
+    fn performer_busy_cause(&self, now_ms: u64) -> Option<BusyCause> {
         if self.security.is_muted() {
-            ReplyAvailability::Busy(BusyCause::Muted)
+            Some(BusyCause::Muted)
         } else if self.performer.scheduler().speech_lifecycle().metrics().live > 0
             && !self.only_initiative_tail_speaking()
         {
-            ReplyAvailability::Busy(BusyCause::Speaking)
+            Some(BusyCause::Speaking)
         } else if self
             .generative
             .as_ref()
             .is_some_and(GenerativeRuntime::is_generating)
         {
-            ReplyAvailability::Busy(BusyCause::Generating)
+            Some(BusyCause::Generating)
         } else if self.floor_holds_reply(now_ms) {
-            ReplyAvailability::Busy(BusyCause::FloorHeld)
+            Some(BusyCause::FloorHeld)
         } else if self.scene.as_ref().is_some_and(|scene| {
             scene.scheduling_interruptibility(now_ms) == Interruptibility::Uninterruptible
         }) {
             // #88: only a trusted scene source (the operator's OBS table, rank
             // 1 to 3) can say so; a perceived scene yields `unknown` here by
             // construction and never reaches this branch.
-            ReplyAvailability::Busy(BusyCause::SceneProtected)
+            Some(BusyCause::SceneProtected)
         } else {
-            ReplyAvailability::Available
+            None
         }
     }
 
@@ -3994,7 +4033,8 @@ where
         match offer {
             chat_burst::Offer::Bypass(event) => {
                 // Not a batchable chat comment (donation, game event, ...): the
-                // unchanged per-event path, never held and never deferred.
+                // unchanged per-event path, never held and never deferred here
+                // (a donation that must wait was queued before this lane, #632).
                 current =
                     Some(self.dispatch_admitted_event(event, at_ms, seed, interaction_started));
             }
@@ -4863,7 +4903,7 @@ where
             ));
         }
 
-        let request = GenerationRequest {
+        let mut request = GenerationRequest {
             source_event: event.clone(),
             thinking: route.thinking,
             routing_reason: route.routing_reason,
@@ -4872,7 +4912,15 @@ where
             fallback_variant_group: route.fallback_variant_group,
             seed,
         };
-        let fallback = select_fallback_directive(&request, Some(self.performer.assets()));
+        let mut fallback = select_fallback_directive(&request, Some(self.performer.assets()));
+        // #632: a pack without the thank-you group still reacts visibly.
+        if request.fallback_variant_group.as_deref()
+            == Some(routing::DONATION_FALLBACK_VARIANT_GROUP)
+            && matches!(fallback, FallbackDirective::NonVerbalReaction { .. })
+        {
+            request.fallback_variant_group = Some(routing::LOCAL_FALLBACK_VARIANT_GROUP.to_owned());
+            fallback = select_fallback_directive(&request, Some(self.performer.assets()));
+        }
         let output_policy = self.security.public_output_policy();
         let minimum_start =
             Duration::from_millis(self.interaction_deadlines.min_generation_start_ms);
@@ -5240,9 +5288,12 @@ where
             if let Some(run) = phrased_run
                 && run.first_handled
             {
+                let event_id = completion.request.source_event.event_id.clone();
+                let spoken = run.has_committed();
                 // Phrase 0 was already observed (committed or refused at the
                 // commit boundary): the final completion only closes the reply.
                 self.complete_phrased_reply(completion, run);
+                self.donation_generation_ended(&event_id, spoken);
                 continue;
             }
 
@@ -5362,6 +5413,7 @@ where
                     generative.note_cancelled_or_stale();
                     generative.finish(completion.generation_id, &event_id);
                 }
+                self.donation_generation_ended(&event_id, false);
                 continue;
             }
 
@@ -5437,6 +5489,7 @@ where
             if let Some(generative) = self.generative.as_mut() {
                 generative.finish(completion.generation_id, &event_id);
             }
+            self.donation_generation_ended(&event_id, false);
         }
     }
 
@@ -6504,6 +6557,7 @@ where
             if let Some(lane) = self.chat_burst.as_mut() {
                 lane.cancel_all(at_ms);
             }
+            self.donations.cancel_all();
         } else if matches!(outcome, ControlOutcome::Muted) {
             for command in std::mem::take(&mut self.early_audio) {
                 let _ = self.audio.recall_queued(command.generation);

@@ -154,6 +154,8 @@ pub struct RuntimeRetentionSnapshot {
     /// Chat-burst and deferred-reply counters (#75 S1, #78 S2); `None` unless
     /// chat-burst mode was composed.
     pub chat_burst: Option<crate::ChatBurstMetrics>,
+    /// Donation counters (#632). Always present; all zero before the first one.
+    pub donations: crate::DonationMetrics,
 }
 
 #[cfg(test)]
