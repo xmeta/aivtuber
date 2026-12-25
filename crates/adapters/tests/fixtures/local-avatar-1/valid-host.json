@@ -4,5 +4,7 @@
   {"v": 1, "epoch": "e-7f3a", "seq": 3, "cmd": {"op": "viseme", "viseme": "neutral", "weight": 0.0}},
   {"v": 1, "epoch": "e-7f3a", "seq": 4, "cmd": {"op": "gaze", "target": "chat"}},
   {"v": 1, "epoch": "e-7f3a", "seq": 5, "cmd": {"op": "expression", "preset": "joy", "intensity": 1.0}},
-  {"v": 1, "epoch": "e-7f3a", "seq": 6, "cmd": {"op": "gesture", "preset": "nod", "amplitude": 2.0}}
+  {"v": 1, "epoch": "e-7f3a", "seq": 6, "cmd": {"op": "gesture", "preset": "nod", "amplitude": 2.0}},
+  {"v": 1, "epoch": "e-7f3a", "seq": 7, "cmd": {"op": "caption", "text": "こんにちは、<b>配信</b>へようこそ！"}},
+  {"v": 1, "epoch": "e-7f3a", "seq": 8, "cmd": {"op": "caption", "text": ""}}
 ]

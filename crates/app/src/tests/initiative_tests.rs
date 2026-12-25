@@ -641,7 +641,7 @@ fn voice_barge_in_and_a_taken_floor_cut_the_initiative_tail() {
             chat_at(&mut rig.app, 1, 45_150);
         }
         assert_eq!(initiative_live(&rig.app).len(), 1);
-        voice_starts(&mut rig, 45_150);
+        voice_starts(&mut rig.app, 45_150);
         if barge_in {
             rig.app.note_speech_feed_heartbeat(45_600);
             rig.app
@@ -652,10 +652,15 @@ fn voice_barge_in_and_a_taken_floor_cut_the_initiative_tail() {
         }
         assert!(initiative_live(&rig.app).is_empty(), "barge_in={barge_in}");
         assert_audio_stopped(&rig);
+        let captions = rig.avatar.captions.lock().unwrap().clone();
+        assert!(!captions[0].is_empty(), "the initiative was captioned");
+        assert_eq!(captions[1..], [""], "and the cut took it down at once");
     }
 }
 
-fn with_voice_floor(app: ProductionApp<FixedGenerateRoute>) -> ProductionApp<FixedGenerateRoute> {
+pub(super) fn with_voice_floor(
+    app: ProductionApp<FixedGenerateRoute>,
+) -> ProductionApp<FixedGenerateRoute> {
     app.with_speech_observations(
         aivtuber_runtime::SpeechObservationTracker::new(
             aivtuber_runtime::SpeechObservationConfig::default(),
@@ -674,7 +679,7 @@ fn with_voice_floor(app: ProductionApp<FixedGenerateRoute>) -> ProductionApp<Fix
     .expect("speech floor")
 }
 
-fn voice_starts(rig: &mut Rig, at_ms: u64) {
+pub(super) fn voice_starts(app: &mut ProductionApp<FixedGenerateRoute>, at_ms: u64) {
     let bytes = serde_json::to_vec(&serde_json::json!({
         "schema_version": "0.1.0",
         "provider_id": "vad",
@@ -688,8 +693,7 @@ fn voice_starts(rig: &mut Rig, at_ms: u64) {
         }]
     }))
     .expect("vad json");
-    rig.app
-        .speech_observations_mut()
+    app.speech_observations_mut()
         .expect("observations")
         .ingest_bytes(&bytes, at_ms)
         .expect("ingest vad");
@@ -722,7 +726,7 @@ fn a_human_taking_the_floor_cancels_a_generating_initiative() {
     rig.app.service_initiative(45_000, 1);
     gate.wait_until_entered();
 
-    voice_starts(&mut rig, 45_500);
+    voice_starts(&mut rig.app, 45_500);
     rig.app.service_initiative(45_600, 2);
     let status = rig.app.initiative_status().expect("status");
     assert_eq!((status.preempted_speech, status.pending), (1, false));

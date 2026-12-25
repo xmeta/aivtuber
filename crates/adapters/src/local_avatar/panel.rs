@@ -126,7 +126,7 @@ pub const MAX_PANEL_KEY_CHARS: usize = 256;
 /// One model search may take this long, end to end.
 const SEARCH_DEADLINE: Duration = Duration::from_secs(6);
 /// Every state-changing endpoint (all are `POST`).
-const STATE_CHANGING: [&str; 31] = [
+const STATE_CHANGING: [&str; 32] = [
     "/api/chat",
     "/api/stop",
     "/api/mute",
@@ -145,6 +145,7 @@ const STATE_CHANGING: [&str; 31] = [
     "/api/avatar/select",
     "/api/avatar/delete",
     "/api/avatar/discard",
+    "/api/avatar/captions",
     "/api/speech-input",
     "/api/initiative",
     "/api/topics/speak",
@@ -268,6 +269,10 @@ pub enum PanelRequest {
     AvatarDelete(String),
     /// Drop the pending candidate.
     AvatarDiscard,
+    /// Show what is being said on the avatar page, or not (#631).
+    AvatarCaptions {
+        enabled: bool,
+    },
     /// Turn voice input (the microphone sidecar) on or off (#400). Only the
     /// wish: the composition thread decides whether it is composed and
     /// whether the sidecar can start.
@@ -1031,6 +1036,14 @@ fn route(
         "/api/ingress/key/remove" => (PanelRequest::IngressKeyRemove, &shared.ingress_tx),
         "/api/avatar/discard" => match empty_object(&body) {
             Ok(()) => (PanelRequest::AvatarDiscard, &shared.avatar_tx),
+            Err((status, detail)) => {
+                shared.count(&shared.counters.rejected_request);
+                return json(status, false, detail);
+            }
+        },
+        "/api/avatar/captions" => match speech_input_body(&body) {
+            // The same strict `{"enabled": boolean}` as the other switches.
+            Ok(enabled) => (PanelRequest::AvatarCaptions { enabled }, &shared.avatar_tx),
             Err((status, detail)) => {
                 shared.count(&shared.counters.rejected_request);
                 return json(status, false, detail);

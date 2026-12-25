@@ -56,6 +56,7 @@ pub struct OperatorRequest {
     /// panel only),
     /// `avatar.confirm`, `avatar.select`, `avatar.delete`, `avatar.discard`
     /// (the avatar choice of #362; the upload itself is panel-only),
+    /// `avatar.captions` (`on` or `off`: subtitles on the avatar page, #631),
     /// `speech_input.enable`, `speech_input.disable` (voice input, #400),
     /// `speech_input.device`, `speech_input.duplex` (the capture device and the
     /// half/full duplex choice, #396),
@@ -837,7 +838,12 @@ fn is_memory_seed_action(action: &str) -> bool {
 fn is_avatar_action(action: &str) -> bool {
     matches!(
         action,
-        "avatar.upload" | "avatar.confirm" | "avatar.select" | "avatar.delete" | "avatar.discard"
+        "avatar.upload"
+            | "avatar.confirm"
+            | "avatar.select"
+            | "avatar.delete"
+            | "avatar.discard"
+            | "avatar.captions"
     )
 }
 

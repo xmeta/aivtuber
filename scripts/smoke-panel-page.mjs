@@ -70,6 +70,7 @@ const localModels = [
   { choice: "d".repeat(64), name: "model.mavatar", hash: "e".repeat(64), size: 1024 },
 ];
 let active = "sample";
+let captions = true;
 let heldChat = null;
 let chatLines = 0;
 const replies = [];
@@ -91,11 +92,11 @@ function state() {
         active, active_id: localModels.find(m => m.choice === active)?.hash ?? sampleHash,
         credit: null, sample: { id: sampleHash, size: 1024, name: "Sample", warnings: [], meta: null },
         models: [], local_models: localModels, pending: null, max_models: 5,
-        max_upload_bytes: 64 * 1024 * 1024, renderer_model: null, last_error: null, save_error: null,
+        max_upload_bytes: 64 * 1024 * 1024, renderer_model: null, captions, last_error: null, save_error: null,
       },
     },
     replies,
-    avatar_url: null,
+    avatar_url: "http://127.0.0.1:8765/?token=smoke",
   };
 }
 
@@ -133,6 +134,15 @@ const server = createServer((request, response) => {
     }
     if (url.pathname === "/api/stop" && request.method === "POST") {
       return json(response, { ok: true, detail: "stopped 0 items" });
+    }
+    if (url.pathname === "/api/avatar/captions" && request.method === "POST") {
+      let body = "";
+      request.on("data", chunk => { body += chunk; if (body.length > 1024) request.destroy(); });
+      request.on("end", () => {
+        try { captions = JSON.parse(body).enabled === true; } catch { return json(response, {}, 400); }
+        return json(response, { ok: true, detail: `captions ${captions ? "on" : "off"}` });
+      });
+      return;
     }
     if (url.pathname === "/api/avatar/select" && request.method === "POST") {
       let body = "";
@@ -450,6 +460,14 @@ try {
     const unauthenticated = requests.filter((request) => !request.secret);
     assert(unauthenticated.length === 0, `requests without the secret: ${JSON.stringify(unauthenticated)}`);
     return `${requests.length} requests`;
+  });
+  await step("the subtitle switch follows the app and turns subtitles off", async () => {
+    const shown = `(() => { const t = document.querySelector("#captions-toggle"); return { visible: t.getClientRects().length > 0, checked: t.checked, disabled: t.disabled, said: document.querySelector("#captions-result").textContent }; })()`;
+    await waitFor("subtitle switch on", shown, (v) => v.visible && v.checked && !v.disabled);
+    await evaluate(`document.querySelector("#captions-toggle").click()`);
+    await waitFor("subtitle switch off", shown, (v) => !v.checked && !v.disabled && v.said === "字幕を消しました");
+    assert(captions === false, "the app was not told");
+    return "off";
   });
   await step("the avatar library switches both local formats and returns to the sample", async () => {
     const rows = `[...document.querySelectorAll("#avatar-models .model-row")].map(row => ({label: row.textContent, active: row.classList.contains("active"), removeHidden: row.querySelectorAll("button")[1].hidden}))`;

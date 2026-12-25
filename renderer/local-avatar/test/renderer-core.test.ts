@@ -16,7 +16,8 @@ import {
   tokenProblemMessage,
 } from "../src/model-source";
 import { PROFILE_ID } from "../src/profile";
-import { decodeHostFrame, type RendererFrame } from "../src/protocol";
+import { captionScale } from "../src/caption";
+import { MAX_CAPTION_CHARS, decodeHostFrame, type RendererFrame } from "../src/protocol";
 
 const HASH = "a".repeat(64);
 
@@ -199,6 +200,36 @@ describe("command mapping", () => {
     expect(h.state.headPose()).toEqual({ x: 0, y: 0 });
   });
 
+  test("a caption is shown, replaced and cleared; reset and a lost connection clear it too", () => {
+    const h = harness();
+    ready(h);
+    h.host("epoch-1", 1, { op: "caption", text: "一つ目" });
+    expect(h.state.caption).toBe("一つ目");
+    h.host("epoch-1", 2, { op: "caption", text: "二つ目" });
+    expect(h.state.caption).toBe("二つ目");
+    h.host("epoch-1", 3, { op: "caption", text: "" });
+    expect(h.state.caption).toBe("");
+    h.host("epoch-1", 4, { op: "caption", text: "三つ目" });
+    h.host("epoch-1", 5, { op: "reset" });
+    expect(h.state.caption).toBe("");
+    h.host("epoch-1", 6, { op: "caption", text: "四つ目" });
+    h.controller.onClose();
+    expect(h.state.caption).toBe("");
+  });
+
+  test("a caption is bounded in characters, not UTF-16 units", () => {
+    const h = harness();
+    ready(h);
+    h.host("epoch-1", 1, { op: "caption", text: "😀".repeat(MAX_CAPTION_CHARS) });
+    expect(h.sent).toEqual([]);
+    h.host("epoch-1", 2, { op: "caption", text: "a".repeat(MAX_CAPTION_CHARS + 1) });
+    expect(h.sent).toEqual([{ type: "reject", epoch: "epoch-1", seq: 2, reason: "invalid_argument" }]);
+  });
+
+  test("a phrase is shown at full size and longer text shrinks", () => {
+    expect([100, 101, 201].map((n) => captionScale("字".repeat(n)))).toEqual([1, 0.75, 0.55]);
+  });
+
   test("expression is exclusive: joy -> surprise -> joy leaves only joy non-zero (#445)", () => {
     const h = harness();
     ready(h);
@@ -247,7 +278,7 @@ describe("decode and backoff", () => {
     const url = new URL("../../../crates/adapters/tests/fixtures/local-avatar-1/valid-host.json", import.meta.url);
     const frames = JSON.parse(readFileSync(url, "utf8")) as unknown[];
     const kinds = frames.map((f) => decodeHostFrame(JSON.stringify(f)).kind);
-    // the last fixture is a gesture with amplitude 2.0, still in range
+    // includes a gesture with amplitude 2.0, still in range
     expect(kinds.every((k) => k === "frame")).toBe(true);
   });
 

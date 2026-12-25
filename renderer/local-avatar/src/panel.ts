@@ -67,6 +67,7 @@ import {
   type SeedEntry,
   type SeedKind,
   initiativeBody,
+  captionsResultText,
   sessionLogBody,
   sessionLogDeleteBody,
   sessionLogDeleteResultText,
@@ -215,6 +216,7 @@ function render(): void {
   renderVoice();
   renderIngress();
   renderAvatar();
+  renderCaptions();
   const link = $<HTMLAnchorElement>("avatar-link");
   const url = safeAvatarUrl(state?.avatar_url);
   // Renderer not connected yet: the first step gets a prominent button near the top.
@@ -1123,6 +1125,38 @@ async function copyObsUrl(): Promise<void> {
 }
 
 $("obs-url-copy").addEventListener("click", () => void copyObsUrl());
+
+let captionsBusy = false;
+
+/** The subtitle switch (#631): hidden unless the app can switch them. */
+function renderCaptions(): void {
+  const captions = state?.status.avatar_model?.captions;
+  $("captions-row").hidden = captions === undefined;
+  const toggle = $<HTMLInputElement>("captions-toggle");
+  if (captions !== undefined && !captionsBusy) toggle.checked = captions;
+  toggle.disabled = connectionLost || captionsBusy;
+}
+
+async function setCaptions(enabled: boolean): Promise<void> {
+  captionsBusy = true;
+  renderCaptions();
+  const out = $("captions-result");
+  try {
+    const { status, json } = await api("/api/avatar/captions", { method: "POST", body: JSON.stringify({ enabled }) });
+    const reply = (json ?? {}) as { ok?: boolean; detail?: unknown };
+    out.textContent = captionsResultText(enabled, status === 200 && reply.ok === true, reply.detail, status);
+  } catch {
+    out.textContent = "字幕を切り替えできませんでした(アプリに接続できません)";
+  } finally {
+    captionsBusy = false;
+    void poll();
+  }
+}
+
+$<HTMLInputElement>("captions-toggle").addEventListener(
+  "change",
+  (event) => void setCaptions((event.target as HTMLInputElement).checked),
+);
 
 /** The model list is rebuilt only when it changes, so a poll keeps the keyboard focus. */
 let avatarModelsShown = "";

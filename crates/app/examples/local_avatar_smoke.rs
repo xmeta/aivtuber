@@ -106,6 +106,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             "" => {}
             "quit" => break,
             "health" => reply(json!({"event": "health", "health": health_json(&output)})),
+            // `caption <text>` shows it, a bare `caption` clears it.
+            text if text == "caption" || text.starts_with("caption ") => {
+                let shown = text["caption".len()..].trim();
+                match output.caption((!shown.is_empty()).then_some(shown)) {
+                    Ok(()) => reply(json!({"event": "executed"})),
+                    Err(error) => reply(json!({"event": "error", "error": error.to_string()})),
+                }
+            }
             text if text.starts_with("select ") => {
                 let name = &text["select ".len()..];
                 let choice = if name == "sample" {

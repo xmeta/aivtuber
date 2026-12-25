@@ -143,6 +143,9 @@ pub struct AvatarStatus {
     /// The hash the connected avatar page says it loaded. When it differs from
     /// `active_id` the page could not show the active model.
     pub renderer_model: Option<String>,
+    /// Whether the page shows what is being said (#631).
+    #[serde(default = "on")]
+    pub captions: bool,
     pub last_error: Option<String>,
     pub save_error: Option<String>,
 }
@@ -164,6 +167,10 @@ pub struct LocalModel {
     pub size: u64,
 }
 
+fn on() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsFile {
@@ -171,12 +178,19 @@ struct SettingsFile {
     active: String,
     #[serde(default)]
     recent: Vec<String>,
+    /// Written only when off: a release before #631 refuses unknown fields and
+    /// would forget the model choice.
+    #[serde(default = "on", skip_serializing_if = "Clone::clone")]
+    captions: bool,
 }
 
 pub struct AvatarController {
     env: AvatarEnvironment,
     handle: LocalAvatarHandle,
     active: Choice,
+    /// What the settings file names. Startup may show another model (an
+    /// environment override, a missing file) without replacing this choice.
+    saved: Choice,
     /// Most recently used first; at most [`MAX_RECENT`].
     recent: Vec<String>,
     sample: Option<AvatarModelInfo>,
@@ -313,7 +327,7 @@ fn display_name(info: &AvatarModelInfo) -> String {
 }
 
 /// Reads the settings file: `None` unless it is exactly the documented shape.
-fn read_settings(path: &Path) -> Option<(Choice, Vec<String>)> {
+fn read_settings(path: &Path) -> Option<(Choice, Vec<String>, bool)> {
     let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_SETTINGS_BYTES + 1)
@@ -336,7 +350,7 @@ fn read_settings(path: &Path) -> Option<(Choice, Vec<String>)> {
     } else {
         return None;
     };
-    Some((choice, parsed.recent))
+    Some((choice, parsed.recent, parsed.captions))
 }
 
 impl AvatarController {
@@ -380,8 +394,10 @@ impl AvatarController {
             Some(AvatarModelInfo::new(id, size, vrm::inspect_file(path).ok()))
         });
         let local_models = discover_local_models(&handle);
-        let (mut active, recent) =
-            read_settings(&env.settings).unwrap_or((Choice::Sample, Vec::new()));
+        let (mut active, recent, captions) =
+            read_settings(&env.settings).unwrap_or((Choice::Sample, Vec::new(), true));
+        handle.set_captions_enabled(captions);
+        let saved = active.clone();
         if let Choice::Stored(id) = &active
             && local_models.iter().any(|m| &m.choice == id)
         {
@@ -407,6 +423,7 @@ impl AvatarController {
             env,
             handle,
             active,
+            saved,
             recent,
             sample,
             models,
@@ -501,6 +518,7 @@ impl AvatarController {
             max_models: MAX_STORED_MODELS,
             max_upload_bytes: MAX_VRM_BYTES,
             renderer_model: self.handle.renderer_model(),
+            captions: self.handle.captions_enabled(),
             last_error: self.last_error.clone(),
             save_error: self.save_error.clone(),
         }
@@ -533,15 +551,22 @@ impl AvatarController {
         self.env.pending_dir().join(format!("{hash}.vrm"))
     }
 
+    /// Saves the active model as the operator's choice.
     fn save(&mut self) {
+        self.saved = self.active.clone();
+        self.write_settings();
+    }
+
+    fn write_settings(&mut self) {
         let file = SettingsFile {
             schema: SETTINGS_SCHEMA.to_owned(),
-            active: match &self.active {
+            active: match &self.saved {
                 Choice::Sample => SAMPLE_ID.to_owned(),
                 Choice::Stored(hash) => hash.clone(),
                 Choice::Local(id) => id.clone(),
             },
             recent: self.recent.clone(),
+            captions: self.handle.captions_enabled(),
         };
         let result = serde_json::to_string_pretty(&file)
             .map_err(|e| e.to_string())
@@ -683,6 +708,21 @@ impl AvatarController {
         self.save();
         self.apply();
         Ok(self.activated_detail(&id, evicted))
+    }
+
+    /// The subtitle switch (#631): `on` or `off`, live and saved.
+    pub fn set_captions(&mut self, argument: &str) -> Result<String, String> {
+        let enabled = match argument {
+            "on" => true,
+            "off" => false,
+            _ => return Err("refused: captions are on or off".to_owned()),
+        };
+        self.handle.set_captions_enabled(enabled);
+        self.write_settings();
+        Ok(match &self.save_error {
+            None => format!("captions {argument}"),
+            Some(why) => format!("captions {argument} ({why})"),
+        })
     }
 
     /// Switches to a stored model or the sample.
@@ -991,6 +1031,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rig.open().status().active, SAMPLE_ID);
+    }
+
+    #[test]
+    fn the_caption_switch_survives_a_restart_and_keeps_the_model_choice() {
+        let rig = Rig::new("captions");
+        let mut c = rig.open();
+        assert!(c.status().captions, "on by default");
+        let hash = rig.stage(&named("Alice"));
+        c.upload(&hash).unwrap();
+        c.confirm(&hash).unwrap();
+        let saved = || fs::read_to_string(&rig.env.settings).unwrap();
+        assert!(!saved().contains("captions"), "readable by older releases");
+        assert_eq!(c.set_captions("off").unwrap(), "captions off");
+        assert!(!c.status().captions);
+        for bad in ["", "ON", "true"] {
+            assert!(c.set_captions(bad).is_err(), "{bad}");
+        }
+        // Choosing a model does not turn them back on.
+        c.select(SAMPLE_ID).unwrap();
+        c.select(&hash).unwrap();
+        drop(c);
+        // A new handle, as after a restart, starts with captions on.
+        let mut c = rig.open();
+        assert!(!c.status().captions);
+        assert_eq!(c.status().active, hash);
+        c.set_captions("on").unwrap();
+        assert!(!saved().contains("captions"));
+        drop(c);
+        assert!(rig.open().status().captions);
+    }
+
+    #[test]
+    fn the_caption_switch_never_replaces_a_saved_model_that_is_not_showing() {
+        let rig = Rig::new("captions-missing-model");
+        let mut c = rig.open();
+        let hash = rig.stage(&named("Alice"));
+        c.upload(&hash).unwrap();
+        c.confirm(&hash).unwrap();
+        let stored = c.model_path(&hash);
+        drop(c);
+        let aside = stored.with_extension("aside");
+        fs::rename(&stored, &aside).unwrap();
+        let mut c = rig.open();
+        assert_eq!(c.status().active, SAMPLE_ID);
+        c.set_captions("off").unwrap();
+        drop(c);
+        fs::rename(&aside, &stored).unwrap();
+        let c = rig.open();
+        assert_eq!(c.status().active, hash);
+        assert!(!c.status().captions);
     }
 
     #[test]

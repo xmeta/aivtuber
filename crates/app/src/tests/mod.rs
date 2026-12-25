@@ -386,6 +386,8 @@ impl AudioOutput for RecordingAudio {
 #[derive(Clone, Default)]
 struct RecordingAvatar {
     commands: Arc<Mutex<Vec<AvatarPlaybackCommand>>>,
+    /// Every caption change; empty is "cleared".
+    captions: Arc<Mutex<Vec<String>>>,
 }
 
 impl AvatarOutput for RecordingAvatar {
@@ -394,6 +396,14 @@ impl AvatarOutput for RecordingAvatar {
             .lock()
             .expect("avatar log")
             .push(command.clone());
+        Ok(())
+    }
+
+    fn caption(&mut self, text: Option<&str>) -> Result<(), EngineError> {
+        self.captions
+            .lock()
+            .expect("caption log")
+            .push(text.unwrap_or_default().to_owned());
         Ok(())
     }
 }
