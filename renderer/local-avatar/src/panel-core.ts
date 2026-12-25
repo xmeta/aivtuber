@@ -1724,7 +1724,7 @@ export function topicsResultText(kind: "save" | "reload", ok: boolean, detail: u
 /** Mirrors `ViewerNamesStatus` (crates/app/src/viewer_names.rs). The switch and counters, never a name. */
 export interface ViewerNamesState {
   enabled: boolean;
-  /** The Thinking endpoint leaves this machine: names go to a cloud model. */
+  /** Names reach a cloud model (the Thinking model or the affect judge). */
   thinking_remote: boolean;
   settings_save_failed: boolean;
   given: number;
@@ -1773,7 +1773,7 @@ export function viewerNamesView(state: PanelState | null): ViewerNamesView | nul
     hint:
       "オンの間、コメントやスパチャをくれた人の表示名を、その人への返事を作るときだけAIに渡します。" +
       "返事の中で名前を呼ぶと、その文は音声合成にも渡ります。" +
-      "アプリは名前を記録に残しません。このパネルの会話や配信ログでは「視聴者」に置き換えます。" +
+      "名前は記憶や配信ログには残しません(その返事の本文は配信ログに書きません)。このパネルの会話では「視聴者」に置き換えます。" +
       "URLや長すぎる名前などは渡しません。",
     warning: v.settings_save_failed ? "オンオフの設定を保存できませんでした(次回起動時は元に戻ります)" : "",
   };

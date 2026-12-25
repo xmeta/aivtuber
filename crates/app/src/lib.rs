@@ -1915,18 +1915,17 @@ where
         if event.kind == aivtuber_domain::EventKind::TimerTick {
             return;
         }
+        // #633: a reply that may name a viewer, in any spelling, is no memory.
+        if self.reply_had_viewer_name(&event.event_id) {
+            return;
+        }
         let Some(mut writer) = self.memory_writer.take() else {
             return;
         };
-        let unnamed_text = self.without_viewer_name(&event.event_id, committed_text);
         if let Some(adaptation) = self.adaptation.as_mut() {
             writer.sweep(&adaptation.memory, now_ms);
             writer.note_texts_considered();
             let mut viewer_names: Vec<String> = event.actor_id.iter().cloned().collect();
-            // #633: a sentence that lost the viewer's name is not a memory.
-            if unnamed_text != committed_text {
-                viewer_names.extend(["視聴者".to_owned(), "viewer".to_owned()]);
-            }
             for key in [
                 "display_name",
                 "author",
@@ -1940,7 +1939,7 @@ where
                 }
             }
             let extraction =
-                memory_writer::extract_candidates(&unnamed_text, &viewer_names, &writer.config());
+                memory_writer::extract_candidates(committed_text, &viewer_names, &writer.config());
             writer.note_extraction_rejections(&extraction);
             for candidate in extraction.candidates {
                 if writer.quota_full() {
@@ -6332,7 +6331,13 @@ where
             // Measure only: a spoken phrase is never refused here (#89 S1).
             let repeat = self.repeat_guard.record_spoken(text, origin, command.at_ms);
             // #463: the same text and verdict, when the operator opted in.
-            self.session_log_phrase(&command.event_id, generated, text, repeat, command.at_ms);
+            // #633: the file never gets the words of a reply that was given a name.
+            let logged = if generated && self.reply_had_viewer_name(&command.event_id) {
+                viewer_names::NAMED_REPLY_LOG_TEXT
+            } else {
+                text
+            };
+            self.session_log_phrase(&command.event_id, generated, logged, repeat, command.at_ms);
         }
     }
 

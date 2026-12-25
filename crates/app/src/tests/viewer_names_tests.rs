@@ -26,7 +26,7 @@ impl ThinkingEngine for NamingThinking {
                 .push(request.clone());
             let text = match &request.viewer_name {
                 Some(name) => format!(
-                    "{name}さん、ホシゾラさん、ありがとう. I'll play Hollow Knight with {name} next stream."
+                    "{name}さん、ホシゾラさん、ありがとう. 次回はほしぞらとホロウナイトを遊ぶね. I'll play Hollow Knight with {name} next stream."
                 ),
                 None => "ありがとう".to_owned(),
             };
@@ -191,7 +191,7 @@ fn nothing_that_outlives_the_reply_keeps_the_name() {
     );
 
     let log = rig.log_text();
-    assert!(log.contains("視聴者さん"), "the reply was logged: {log}");
+    assert!(log.contains("返事の本文は記録していません"), "{log}");
     let replies: String = rig
         .app
         .recent_replies()
@@ -217,10 +217,17 @@ fn nothing_that_outlives_the_reply_keeps_the_name() {
         ("status", &status),
         ("support bundle", &bundle),
     ] {
-        assert!(!text.contains(NAME), "{place}: {text}");
+        let text = text.to_lowercase();
+        assert!(!text.contains(&NAME.to_lowercase()), "{place}: {text}");
         assert!(!text.contains("ホシゾラ"), "{place}: {text}");
     }
-    assert!(!memory.contains("Hollow Knight"), "{memory}");
+    // However the model spells it, what lasts holds nothing of that reply.
+    for (place, text) in [("memory", &memory), ("session log", &log)] {
+        let text = text.to_lowercase();
+        for kept in ["hollow knight", "ホロウナイト", "ほしぞら"] {
+            assert!(!text.contains(kept), "{place}: {text}");
+        }
+    }
     rig.app.tick(1_000_000);
     assert_eq!(rig.app.retention_snapshot().viewer_names_held, 0);
 }
@@ -285,30 +292,29 @@ fn a_reply_that_stands_for_a_crowd_names_nobody() {
         ("viewer_name".to_owned(), json!(NAME)),
     ]);
     rig.app.take_viewer_name(&mut event, 0);
-    let mut route = FixedGenerateRoute {
-        reply_context: ReflexContext::default(),
-        fallback_variant_group: None,
-    }
-    .route(&event)
-    .expect("route");
-    let name = |route: &PlaybackRoute| match route {
-        PlaybackRoute::Generate(generation) => generation.thinking.viewer_name.clone(),
-        _ => panic!("expected a generation"),
+    let crowd = chat_burst::CrowdDispatch {
+        action: aivtuber_reflex::CrowdAction::RepresentativeReply,
+        summary: aivtuber_domain::CrowdSummary {
+            schema_version: aivtuber_domain::CROWD_CONTEXT_SCHEMA_VERSION.to_owned(),
+            class: aivtuber_domain::CrowdClass::RepeatedQuestion,
+            member_count: 5,
+            unique_actors_estimate: 5,
+            intensity_milli: 500,
+            trend: aivtuber_domain::CrowdTrend::Rising,
+            window_batches: 1,
+        },
     };
-    rig.app.crowd_context = Some(aivtuber_domain::CrowdSummary {
-        schema_version: aivtuber_domain::CROWD_CONTEXT_SCHEMA_VERSION.to_owned(),
-        class: aivtuber_domain::CrowdClass::RepeatedQuestion,
-        member_count: 5,
-        unique_actors_estimate: 5,
-        intensity_milli: 500,
-        trend: aivtuber_domain::CrowdTrend::Rising,
-        window_batches: 1,
-    });
-    rig.app.attach_viewer_name(&event, &mut route, 1);
-    assert_eq!(name(&route), None);
-    rig.app.crowd_context = None;
-    rig.app.attach_viewer_name(&event, &mut route, 1);
-    assert_eq!(name(&route).as_deref(), Some(NAME));
+    for (crowd, expected) in [(Some(crowd), None), (None, Some(NAME))] {
+        let stands_for_crowd = crowd.is_some();
+        rig.app
+            .dispatch_maybe_crowd(event.clone(), crowd, 1, 1, Instant::now())
+            .expect("dispatch");
+        wait_for_generation_completion(&mut rig.app, 1);
+        let requests = rig.requests.lock().expect("requests");
+        let request = requests.last().expect("a request");
+        assert_eq!(request.context.crowd.is_some(), stands_for_crowd);
+        assert_eq!(request.viewer_name.as_deref(), expected);
+    }
 }
 
 #[test]
@@ -332,4 +338,19 @@ fn a_reply_with_a_name_is_never_a_candidate_for_a_saved_asset() {
     rig.switch(true);
     rig.say(2, EventKind::ChatMessage, NAME, 20_000);
     assert_eq!(used(&rig), without_name);
+}
+
+#[test]
+fn a_reply_with_a_name_is_no_memory_in_any_spelling_and_others_still_are() {
+    let mut rig = rig("memory");
+    let kept = |rig: &Rig| rig.app.memory_writer_metrics().expect("writer").written;
+    rig.switch(true);
+    rig.say(1, EventKind::ChatMessage, NAME, 0);
+    assert_eq!(kept(&rig), 0);
+    // The same words in a reply without a name are a memory, so the zero above
+    // is not the writer being idle.
+    let event = chat_event(2);
+    rig.app
+        .consolidate_committed_reply(&event, "次回はほしぞらとホロウナイトを遊ぶね", 1);
+    assert_eq!(kept(&rig), 1);
 }

@@ -498,11 +498,19 @@ pub fn viewer_name_char(c: char) -> bool {
     // The Hangul fillers count as letters but show nothing.
     (c.is_alphanumeric() && !matches!(c, '\u{115F}' | '\u{1160}'))
         || matches!(c, ' ' | '_' | '-' | '・')
+        // Vowel signs and marks of Indic scripts, Thai and Lao, which are not
+        // letters by themselves; without them a name falls apart.
+        || matches!(c, '\u{0900}'..='\u{0DFF}' | '\u{0E31}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'
+            | '\u{0EB1}'..='\u{0ECE}') && !matches!(c, '\u{0964}' | '\u{0965}' | '\u{0970}')
 }
 
-/// Two to [`MAX_VIEWER_NAME_CHARS`] allowed characters with at least one letter.
+/// At most [`MAX_VIEWER_NAME_CHARS`] allowed characters with at least one
+/// letter; a single character only when it is a kanji (葵).
 pub fn valid_viewer_name(name: &str) -> bool {
-    (2..=MAX_VIEWER_NAME_CHARS).contains(&name.chars().count())
+    let kanji = |c: char| matches!(c, '\u{4E00}'..='\u{9FFF}');
+    let length = name.chars().count();
+    (length >= 2 || name.chars().all(kanji))
+        && (1..=MAX_VIEWER_NAME_CHARS).contains(&length)
         && name.chars().all(viewer_name_char)
         && name.chars().any(char::is_alphabetic)
         && name.trim() == name

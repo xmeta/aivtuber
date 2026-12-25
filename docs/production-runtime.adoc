@@ -1124,8 +1124,8 @@ With the switch on, the reply to a chat line or donation may call that viewer by
 
 * +AIVTUBER_VIEWER_NAMES_SETTINGS+ (the remembered choice, +local-viewer-names-settings/1+) composes it; +aivtuber-setup start+ sets it to +local-viewer-names.json+ beside the env file unless the env file or the process environment names another. Without it the app offers no switch and drops every name.
 * The switch is the panel's 「視聴者の名前をAIに伝える」 (+POST /api/viewer-names+ with +{"enabled": boolean}+, its own queue; +viewer_names.enable+ / +viewer_names.disable+ under the closed capability +viewer_names.control+, held only when composed). It takes effect at once for comments that arrive after it, and turning it off also covers comments that still wait for a reply. +aivtuberctl+ has no command for it.
-* When the Thinking endpoint is not on this machine, the panel says that display names are sent to the cloud model, whether the switch is on or off.
-* The operator status holds the switch and two counters (requests that carried a name, names left out), never a name.
+* When the Thinking endpoint is not on this machine, or the affect judge is on, the panel says that display names are sent to the cloud model, whether the switch is on or off.
+* The operator status holds the switch and two counters (requests built with a name, names left out), never a name.
 
 == Session conversation log (issue #463)
 

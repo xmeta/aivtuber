@@ -12,9 +12,11 @@
 //! memory keys or matching. A name that cannot be cleaned is left out: the
 //! reply is then as it was without the switch.
 //!
-//! The reply itself may say the name aloud. Everything that keeps the reply's
-//! words afterwards (recent turns, recent replies, session log, memory
-//! writing) gets them through [`ProductionApp::without_viewer_name`].
+//! The reply itself may say the name aloud, in a spelling of the model's own.
+//! So what lasts (the memory writer, the session log file) never gets the
+//! words of a reply whose request carried a name, and what is held in memory
+//! for a while (recent turns, recent replies) gets them through
+//! [`ProductionApp::without_viewer_name`], which replaces the name.
 
 use crate::routing::{PlaybackRoute, RoutePlanner};
 use crate::session_log::{read_switch, write_switch};
@@ -34,6 +36,9 @@ use std::path::PathBuf;
 pub const VIEWER_NAMES_SETTINGS_VAR: &str = "AIVTUBER_VIEWER_NAMES_SETTINGS";
 const SETTINGS_SCHEMA: &str = "local-viewer-names-settings/1";
 /// Names held at once. Beyond it the oldest unused name goes first.
+/// Stands in the session log for the words of a reply that was given a name.
+pub(crate) const NAMED_REPLY_LOG_TEXT: &str =
+    "(返事の本文は記録していません: 視聴者の名前をAIに渡した返事)";
 const MAX_ENTRIES: usize = 256;
 /// How long a name waits for its reply (longer than any reply may wait).
 const WAITING_TTL_MS: u64 = 600_000;
@@ -45,7 +50,8 @@ const GIVEN_TTL_MS: u64 = 180_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewerNamesStatus {
     pub enabled: bool,
-    /// The Thinking endpoint is not on this machine: names go to a cloud model.
+    /// Names reach a cloud model: the Thinking endpoint is not on this machine,
+    /// or the opt-in affect judge reads the reply that says the name.
     pub thinking_remote: bool,
     pub settings_save_failed: bool,
     /// Requests that carried a name.
@@ -134,11 +140,17 @@ impl ViewerNames {
     }
 
     fn remember(&mut self, event_id: &str, actor: Option<String>, raw: &str, at_ms: u64) {
+        // A repeated event id never inherits the earlier author's name; one that
+        // a request already carried stays known only to be replaced.
+        self.entries
+            .retain(|entry| entry.given || entry.event_id != event_id);
+        for entry in &mut self.entries {
+            entry.erased |= entry.event_id == event_id;
+        }
         let Some(name) = clean_viewer_name(raw) else {
             self.left_out = self.left_out.saturating_add(1);
             return;
         };
-        self.entries.retain(|entry| entry.event_id != event_id);
         if self.entries.len() >= MAX_ENTRIES {
             let oldest_unused = self.entries.iter().position(|entry| !entry.given);
             self.entries.remove(oldest_unused.unwrap_or(0));
@@ -164,7 +176,7 @@ impl ViewerNames {
         if let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|entry| entry.event_id == event_id)
+            .find(|entry| entry.event_id == event_id && !entry.erased)
         {
             entry.given = true;
             entry.at_ms = now_ms;
@@ -172,11 +184,13 @@ impl ViewerNames {
         }
     }
 
-    fn given_name(&self, event_id: &str) -> Option<&str> {
+    fn given_names<'a>(&'a self, event_id: &'a str) -> impl Iterator<Item = &'a str> {
         let root = PhraseLink::root_event_id(event_id);
         self.entries
             .iter()
-            .find(|entry| entry.given && entry.event_id == root)
+            .filter(move |entry| {
+                entry.given && (entry.event_id == event_id || entry.event_id == root)
+            })
             .map(|entry| entry.name.as_str())
     }
 
@@ -208,7 +222,9 @@ where
     }
 
     pub fn viewer_names_status(&self) -> Option<ViewerNamesStatus> {
-        self.viewer_names.as_ref().map(ViewerNames::status)
+        let mut status = self.viewer_names.as_ref().map(ViewerNames::status)?;
+        status.thinking_remote |= self.affect_judge_status().is_some();
+        Some(status)
     }
 
     /// The operator switch (`viewer_names.enable`, `viewer_names.disable`).
@@ -295,21 +311,22 @@ where
     /// The reply's words with the viewer's name replaced, for anything that
     /// keeps them. Unchanged for a reply whose request carried no name.
     pub(crate) fn without_viewer_name(&self, event_id: &str, text: &str) -> String {
-        match self
+        let mut text = text.to_owned();
+        for name in self
             .viewer_names
-            .as_ref()
-            .and_then(|names| names.given_name(event_id))
+            .iter()
+            .flat_map(|names| names.given_names(event_id))
         {
-            Some(name) => replace_name(text, name),
-            None => text.to_owned(),
+            text = replace_name(&text, name);
         }
+        text
     }
 
     /// Whether the request for this event carried a name.
     pub(crate) fn reply_had_viewer_name(&self, event_id: &str) -> bool {
         self.viewer_names
             .as_ref()
-            .is_some_and(|names| names.given_name(event_id).is_some())
+            .is_some_and(|names| names.given_names(event_id).next().is_some())
     }
 
     pub(crate) fn erase_viewer_name(&mut self, source: &str, actor: &str) {
@@ -360,7 +377,8 @@ fn clean_viewer_name(raw: &str) -> Option<String> {
                 .chars()
                 .map(|c| if viewer_name_char(c) { c } else { ' ' })
                 .collect();
-            letters.split_whitespace().collect::<Vec<_>>().join(" ")
+            let words = letters.split_whitespace().collect::<Vec<_>>().join(" ");
+            words.trim_matches([' ', '_', '-', '・']).to_owned()
         })
         .find(|part| !part.is_empty())?;
     // Judged on the whole text too: a cut name must not hide what it came from.
@@ -405,28 +423,62 @@ fn without_brackets(text: &str) -> String {
     out
 }
 
-/// Honorifics after which a katakana or Latin run is taken to be the name as
-/// the model chose to write it ("Alice" spoken as "アリスさん").
+/// Honorifics after which a word is taken to be the name as the model chose to
+/// write it ("Alice" spoken as "アリスさん", "太郎" as "たろうくん").
 const HONORIFICS: [&str; 5] = ["さん", "ちゃん", "くん", "さま", "様"];
+/// Words before an honorific that are not names ("皆さん", "お客様", "たくさん").
+const NOT_NAMES: [&str; 14] = [
+    "皆",
+    "みな",
+    "みんな",
+    "客",
+    "神",
+    "母",
+    "父",
+    "兄",
+    "姉",
+    "かあ",
+    "とう",
+    "にい",
+    "ねえ",
+    "たく",
+];
 
-/// Every appearance of `name`, of its longer parts, and of a katakana or Latin
-/// run with an honorific, replaced by a word for "viewer".
+/// Every appearance of `name`, of its parts, and of the word before an
+/// honorific, replaced by a word for "viewer". For replies that carried a name
+/// only: it takes a little ordinary text with it rather than leave a name.
 fn replace_name(text: &str, name: &str) -> String {
     let japanese = text.chars().any(|c| matches!(c, '\u{3040}'..='\u{30FF}'));
     let stand_in = if japanese { "視聴者" } else { "viewer" };
-    let mut needles = vec![name];
-    needles.extend(name.split([' ', '_', '-', '・']).filter(|part| {
-        let shortest = if part.is_ascii() { 3 } else { 2 };
-        part.chars().count() >= shortest
-    }));
-    let mut out = text.to_owned();
-    for needle in needles {
-        out = replace_one(&out, needle, stand_in);
+    let mut out = replace_one(text, name, stand_in);
+    for part in name_parts(name) {
+        out = replace_one(&out, &part, stand_in);
     }
     for honorific in HONORIFICS {
         out = replace_before(&out, honorific, stand_in);
     }
     out
+}
+
+/// The words of a name, split at separators and between letters and digits
+/// ("たろう123", "Alice2007"). At least two characters, with a letter.
+fn name_parts(name: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut digit_before = None;
+    for c in name.chars() {
+        let digit = c.is_numeric();
+        if !c.is_alphanumeric() || digit_before.is_some_and(|before| before != digit) {
+            parts.push(String::new());
+        }
+        digit_before = c.is_alphanumeric().then_some(digit);
+        if c.is_alphanumeric()
+            && let Some(part) = parts.last_mut()
+        {
+            part.push(c);
+        }
+    }
+    parts.retain(|part| part.chars().count() >= 2 && part.chars().any(char::is_alphabetic));
+    parts
 }
 
 /// Case-insensitive; an ASCII edge must not be inside a longer ASCII word.
@@ -458,9 +510,12 @@ fn replace_one(text: &str, needle: &str, stand_in: &str) -> String {
     out
 }
 
+/// Replaces the word that ends right before each `honorific`: a run of kanji,
+/// katakana and Latin, or else a run of hiragana.
 fn replace_before(text: &str, honorific: &str, stand_in: &str) -> String {
-    let in_run = |c: char| {
-        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\u{30A1}'..='\u{30FA}' | '・' | 'ー')
+    let hiragana = |c: char| matches!(c, '\u{3041}'..='\u{3096}' | 'ー');
+    let other = |c: char| {
+        c == 'ー' || matches!(c, '_' | '-' | '・') || (c.is_alphanumeric() && !hiragana(c))
     };
     let mut parts = text.split(honorific).peekable();
     let mut out = String::new();
@@ -469,9 +524,15 @@ fn replace_before(text: &str, honorific: &str, stand_in: &str) -> String {
             out.push_str(part);
             break;
         }
-        let kept = part.trim_end_matches(in_run);
-        out.push_str(kept);
-        if kept.len() < part.len() {
+        let mut kept = part.trim_end_matches(other);
+        if kept.len() == part.len() {
+            kept = part.trim_end_matches(hiragana);
+        }
+        let word = &part[kept.len()..];
+        if word.is_empty() || NOT_NAMES.iter().any(|end| word.ends_with(end)) {
+            out.push_str(part);
+        } else {
+            out.push_str(kept);
             out.push_str(stand_in);
         }
         out.push_str(honorific);
@@ -497,6 +558,10 @@ mod tests {
             ("はなこ evil.com", "はなこ"),
             ("A\u{202E}li\u{200B}ce\u{0007}", "Alice"),
             ("  two   words ", "two words"),
+            ("葵", "葵"),
+            ("たろう >_<", "たろう"),
+            ("हिन्दी", "हिन्दी"),
+            ("น้ำ", "น้ํา"),
         ] {
             assert_eq!(clean_viewer_name(raw).as_deref(), Some(expected), "{raw:?}");
         }
@@ -530,7 +595,20 @@ mod tests {
             ("アリスさん、ありがとう", "Alice", "視聴者さん、ありがとう"),
             ("Thanks, ALICE! Malice", "Alice", "Thanks, viewer! Malice"),
             ("Thanks, Smith!", "John Smith", "Thanks, viewer!"),
-            ("皆さん、こんにちは", "Alice", "皆さん、こんにちは"),
+            (
+                "皆さん、お客様、たくさん",
+                "Alice",
+                "皆さん、お客様、たくさん",
+            ),
+            ("林さん、ありがとう", "林 太郎", "視聴者さん、ありがとう"),
+            (
+                "たろうさん、ありがとう",
+                "たろう123",
+                "視聴者さん、ありがとう",
+            ),
+            ("たろうくん、ありがとう", "太郎", "視聴者くん、ありがとう"),
+            ("Thanks, Alice!", "Alice2007", "Thanks, viewer!"),
+            ("Jo, thanks. Joking", "Jo An", "viewer, thanks. Joking"),
             ("今日はいい天気だね", "Alice", "今日はいい天気だね"),
         ] {
             assert_eq!(replace_name(text, name), expected);
@@ -561,7 +639,25 @@ mod tests {
             names.remember(&format!("e{id}"), None, "たろう", 0);
         }
         assert_eq!(names.entries.len(), MAX_ENTRIES);
-        assert_eq!(names.given_name("e0#p2"), Some("はじめ"));
+        assert_eq!(names.given_names("e0#p2").next(), Some("はじめ"));
         assert_eq!(names.name_for("e1", 0), None);
+    }
+
+    #[test]
+    fn a_repeated_event_id_never_gets_the_earlier_name() {
+        let dir = crate::test_dir::TestDir::named("aivtuber-viewer-names-repeat");
+        let mut names = ViewerNames::from_settings(dir.join("s.json"), false);
+        names.remember("e", None, "はじめ", 0);
+        names.remember("e", None, "🎮", 0);
+        assert_eq!(names.name_for("e", 0), None);
+        names.remember("e", None, "はじめ", 0);
+        names.mark_given("e", 0);
+        names.remember("e", None, "つぎ", 0);
+        assert_eq!(names.name_for("e", 0).as_deref(), Some("つぎ"));
+        names.mark_given("e", 0);
+        assert_eq!(
+            names.given_names("e#p1").collect::<Vec<_>>(),
+            ["はじめ", "つぎ"]
+        );
     }
 }
