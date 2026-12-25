@@ -392,6 +392,8 @@ struct StickerMeta {
 struct Author {
     #[serde(rename = "channelId")]
     channel_id: Option<String>,
+    #[serde(rename = "displayName")]
+    display_name: Option<String>,
     #[serde(rename = "isChatOwner")]
     is_chat_owner: Option<bool>,
     #[serde(rename = "isChatModerator")]
@@ -527,9 +529,16 @@ impl YoutubeRecordMapper {
             _ => return Skipped(YoutubeSkip::NotChat),
         };
 
-        // Author channel id is the only viewer identifier; display name and
-        // avatar are never carried. The app pseudonymizes it (namespaced by
-        // `source`) before retention.
+        // Author channel id is the only viewer identifier; the app pseudonymizes
+        // it (namespaced by `source`) before retention. The avatar is never
+        // carried; the display name is, for the app to remove on arrival (#633).
+        if let Some(name) = &author.display_name {
+            crate::twitch_chat::insert_viewer_name(
+                &mut payload,
+                name,
+                self.limits.max_payload_bytes,
+            );
+        }
         let Some(actor) = author
             .channel_id
             .filter(|c| !c.is_empty() && c.len() <= 64 && c.bytes().all(|b| b.is_ascii_graphic()))
@@ -955,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_is_least_privileged_and_carries_no_display_name() {
+    fn chat_is_least_privileged_and_carries_the_display_name_only_in_its_own_field() {
         let item = json!({
             "id": "m1",
             "snippet": { "type": "textMessageEvent", "publishedAt": "2026-11-10T12:00:00+00:00",
@@ -968,8 +977,10 @@ mod tests {
             panic!("record");
         };
         assert!(!paid);
-        assert!(!line.contains("Alice"));
-        let event: EventEnvelope = serde_json::from_str(&line).unwrap();
+        let mut event: EventEnvelope = serde_json::from_str(&line).unwrap();
+        // #633: the app removes this field on arrival.
+        assert_eq!(event.payload.remove("viewer_name"), Some(json!("Alice")));
+        assert!(!serde_json::to_string(&event).unwrap().contains("Alice"));
         assert_eq!(event.kind, EventKind::ChatMessage);
         assert_eq!(event.source_class, SourceClass::PublicChat);
         assert_eq!(event.plane, SecurityPlane::Content);

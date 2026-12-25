@@ -17,6 +17,7 @@
 use crate::ReconnectPolicy;
 use aivtuber_domain::{
     EVENT_SCHEMA_VERSION, EventEnvelope, EventKind, SecurityPlane, SourceClass, TrustLevel,
+    VIEWER_NAME_PAYLOAD_KEY,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -69,6 +70,28 @@ pub enum SkipReason {
     NotChat,
     /// The envelope failed domain validation (should not happen).
     Invalid,
+}
+
+/// Longest display name a sidecar passes on, in characters. Longer ones are
+/// left out: the app would not use them either.
+const MAX_RAW_VIEWER_NAME_CHARS: usize = 100;
+
+/// Adds the author's display name to a payload, for the app's opt-in switch
+/// (#633). The app takes it out again on arrival and cleans it; a name never
+/// costs the viewer the message, so it is left out when it does not fit.
+pub(crate) fn insert_viewer_name(
+    payload: &mut BTreeMap<String, Value>,
+    name: &str,
+    max_payload_bytes: usize,
+) {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_RAW_VIEWER_NAME_CHARS {
+        return;
+    }
+    payload.insert(VIEWER_NAME_PAYLOAD_KEY.to_owned(), json!(name));
+    if serde_json::to_vec(payload).map_or(usize::MAX, |bytes| bytes.len()) > max_payload_bytes {
+        payload.remove(VIEWER_NAME_PAYLOAD_KEY);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,8 +161,9 @@ impl TwitchRecordMapper {
             })
             .collect();
 
-        // No sender login/display name: the numeric id in `actor_id` is the only
-        // viewer identifier, and the app pseudonymizes it before retention.
+        // The numeric id in `actor_id` is the only viewer identifier, and the app
+        // pseudonymizes it before retention. The login name is never carried; the
+        // display name is not an identifier and the app removes it on arrival.
         let mut payload: BTreeMap<String, Value> = BTreeMap::new();
         payload.insert("text".to_owned(), Value::String(chat.message_text.clone()));
         payload.insert("channel".to_owned(), json!(chat.channel_login));
@@ -155,6 +179,11 @@ impl TwitchRecordMapper {
             payload.insert("reply_to_message_id".to_owned(), json!(parent.message_id));
         }
 
+        insert_viewer_name(
+            &mut payload,
+            &chat.sender.name,
+            self.limits.max_payload_bytes,
+        );
         let payload_bytes = serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len());
         if payload_bytes > self.limits.max_payload_bytes {
             return MapOutcome::Skipped(SkipReason::Oversize);
@@ -330,11 +359,25 @@ mod tests {
     }
 
     #[test]
-    fn viewer_login_and_display_name_are_not_carried() {
-        let event = record(&privmsg(BASE_TAGS, "hi"));
+    fn the_login_is_not_carried_and_the_display_name_only_in_its_own_field() {
+        let mut event = record(&privmsg(BASE_TAGS, "hi"));
+        // #633: the app removes this field on arrival.
+        assert_eq!(
+            event.payload.remove(VIEWER_NAME_PAYLOAD_KEY),
+            Some(json!("Viewer"))
+        );
         let wire = serde_json::to_string(&event).unwrap();
         assert!(!wire.contains("Viewer"));
         assert!(!wire.contains("\"viewer\""));
+    }
+
+    #[test]
+    fn a_name_that_does_not_fit_is_left_out_and_the_message_stays() {
+        let mut payload = BTreeMap::from([("text".to_owned(), json!("hi"))]);
+        insert_viewer_name(&mut payload, "Viewer", 20);
+        insert_viewer_name(&mut payload, &"a".repeat(101), 10_000);
+        insert_viewer_name(&mut payload, "  ", 10_000);
+        assert_eq!(payload.len(), 1);
     }
 
     #[test]

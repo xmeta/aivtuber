@@ -550,6 +550,7 @@ mod tests {
             Capability::PersonaConfigure => "persona.configure",
             Capability::InitiativeControl => "initiative.control",
             Capability::SessionLogControl => "session_log.control",
+            Capability::ViewerNamesControl => "viewer_names.control",
         };
         let secret = [7_u8; 32];
         let ingress = LocalControlIngress::new(

@@ -773,6 +773,11 @@ struct SettingsFile {
 
 /// The remembered choice; anything unexpected reads as off.
 pub fn read_enabled(path: &Path) -> bool {
+    read_switch(path, SESSION_LOG_SETTINGS_SCHEMA)
+}
+
+/// An on/off choice kept in its own small file; anything unexpected is off.
+pub(crate) fn read_switch(path: &Path, schema: &str) -> bool {
     let Ok(file) = File::open(path) else {
         return false;
     };
@@ -786,14 +791,18 @@ pub fn read_enabled(path: &Path) -> bool {
         return false;
     }
     serde_json::from_slice::<SettingsFile>(&bytes)
-        .is_ok_and(|file| file.schema == SESSION_LOG_SETTINGS_SCHEMA && file.enabled)
+        .is_ok_and(|file| file.schema == schema && file.enabled)
 }
 
 /// Replace the state file (temp file then rename, so a crash leaves the old
 /// or the new file, never half of one).
 pub fn write_enabled(path: &Path, enabled: bool) -> std::io::Result<()> {
+    write_switch(path, SESSION_LOG_SETTINGS_SCHEMA, enabled)
+}
+
+pub(crate) fn write_switch(path: &Path, schema: &str, enabled: bool) -> std::io::Result<()> {
     let text = serde_json::to_string(&SettingsFile {
-        schema: SESSION_LOG_SETTINGS_SCHEMA.to_owned(),
+        schema: schema.to_owned(),
         enabled,
     })
     .map_err(std::io::Error::other)?;

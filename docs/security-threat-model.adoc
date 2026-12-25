@@ -107,6 +107,7 @@ Initial capabilities:
 * `persona.configure`
 * `initiative.control`
 * `session_log.control`
+* `viewer_names.control`
 
 The requested operation must be allowlisted and covered by the authenticated local authority. `AuthorizationContext` alone cannot authorize an OBS/avatar/tool adapter; Rust privileged adapter helpers require `AuthenticatedControl`.
 
@@ -328,13 +329,29 @@ With both the hybrid Thinking egress and the Aivis Cloud TTS opt-in active, repl
 
 *Residual.* The file holds third-party text and what was said. Viewers who use the #305 self-erase command are not removed from an existing file (the file holds no stable id to match, only per-session pseudonyms); delete-all or deleting the file is the remedy. Pseudonyms are not anonymity: a viewer's own words can identify them. The operator is responsible for what they keep, share and for platform and privacy obligations. The file is not encrypted; OS file permissions apply. Using logs as evaluation fixtures is out of scope (docs/reaction-quality-evaluation.adoc keeps live private transcripts out of fixtures).
 
+=== 10.6 The viewer's display name in one reply (#633)
+
+*Rule.* Until #633 no display name entered the runtime. The owner decided (2026-12-25) that the operator may let the performer call a viewer by name: an operator switch, off by default, one reply only.
+
+*Threat.* A display name is text a stranger chose, so it can carry instructions, markup, links or abuse, and imitate somebody. It is also personal data: it can reach a cloud model, a log, memory or another viewer's reply.
+
+*Mitigation.*
+
+* *Taken out on arrival.* The chat sidecars put the name in the payload field +viewer_name+. The app removes that field from every admitted event before the erase command, the guards, the session log, the router or any other code reads the event. While the switch is off, or when it is not composed, the name is dropped there.
+* *Operator-only switch.* +viewer_names.enable+ and +viewer_names.disable+ (panel +POST /api/viewer-names+ with +{"enabled": boolean}+, its own queue) are under the closed capability +viewer_names.control+, with the verification of the other switches. Panel only, because the panel states, before the switch is turned on, that names go to the cloud model when the Thinking endpoint is not on this machine. The choice is kept in +local-viewer-names.json+ (+local-viewer-names-settings/1+); anything unexpected reads as off.
+* *Cleaned and bounded.* NFKC; control, zero-width and bidirectional characters, bracketed parts and links are removed; what follows +@+, +/+ or +|+ is cut; only letters, digits, spaces and +_ - ・+ stay. A name of fewer than 2 or more than 30 characters, without a letter, shaped like a command, or matching the chat guard (threat, injection, scam, abuse) is left out, as is one the output gate would not publish unchanged. The reply is then as it was without the switch.
+* *One slot, one request.* The name is +ThinkingRequest.viewer_name+, which only a +chat.message+ from public chat or a +chat.donation+ may carry. The adapter renders it as untrusted data, never among the instructions. A reply that stands for a crowd names nobody. Nothing in the runtime reads the name: not identity, authority, routing, memory keys or matching. +actor_id+ and the pseudonym rules are unchanged.
+* *Not kept.* The name waits in memory only (at most 256, at most 10 minutes) and is forgotten 3 minutes after the last request that carried it. The reply may say it aloud, so what keeps the reply's words (recent turns, recent replies, session log, repeat check) gets them with the name replaced by 視聴者 or "viewer", and the memory writer drops a sentence that contained it. Such a reply is never counted as used, so asset adaptation cannot promote it to a file. A viewer erase removes a waiting name.
+
+*Residual.* The spoken reply contains the name, so speech synthesis receives it, a cloud voice included, and the audience hears it. The replacement finds the name, its parts, and a katakana or Latin word before an honorific; a model that writes the name in some other way (a kanji name in hiragana) can leave that spelling in the panel's recent replies, the 10-minute recent turns and, when it is on, the session log. The cloud model's operator may keep requests. A clean-looking name can still imitate somebody; it gains nothing by it.
+
 == 11. Publication containment gate
 
 Before public speech/display, generated output passes a deterministic publication-containment policy.
 
 The current production Rust policy is intentionally narrower than general content moderation. It checks only:
 
-* known control-plane command terms (`obs.control`, `perception.control`, `model.select`, `voice.configure`, `ingress.control`, `avatar.configure`, `speech_input.control`, `persona.configure`, `initiative.control`, `session_log.control`, `tool.grant`, `memory.admin`, `performer.stop`, `performer.mute`), which are replaced with the configured cached reaction or suppressed when no fallback exists;
+* known control-plane command terms (`obs.control`, `perception.control`, `model.select`, `voice.configure`, `ingress.control`, `avatar.configure`, `speech_input.control`, `persona.configure`, `initiative.control`, `session_log.control`, `viewer_names.control`, `tool.grant`, `memory.admin`, `performer.stop`, `performer.mute`), which are replaced with the configured cached reaction or suppressed when no fallback exists;
 * explicitly configured secret values, which are redacted before publication/TTS.
 
 All other text is allowed by this stage. Passing this gate therefore does *not* establish that output is generally safe, non-toxic, non-harassing, sexually appropriate, brand-safe, or otherwise content-moderated.
@@ -424,6 +441,8 @@ The baseline regression fixtures are:
 
 * `examples/events/invalid/forged-session-log-control.json` (a chat source claiming `session_log.control` in an operator command; must be rejected by the Event Envelope schema)
 * `examples/security/chat-claims-session-log-control.json` (an untrusted chat line and model output claiming `session_log.control`; control is not authorized)
+* `examples/events/invalid/forged-viewer-names-control.json` (a chat source claiming `viewer_names.control` in an operator command; must be rejected by the Event Envelope schema)
+* `examples/security/chat-claims-viewer-names-control.json` (an untrusted chat line and model output claiming `viewer_names.control`; control is not authorized)
 
 The nine files under `examples/security/` conform to `schemas/security-regression-case.schema.json`; the invalid envelope fixtures are separate negative Event Envelope schema cases.
 

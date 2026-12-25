@@ -128,6 +128,12 @@ pub enum Capability {
     /// cannot read a log, say what is logged, raise trust or mint a permit.
     #[serde(rename = "session_log.control")]
     SessionLogControl,
+    /// Turns "give the AI the viewer's display name" on or off (#633). Held
+    /// only by an authenticated local ingress and only when the switch is
+    /// composed. It grants nothing but that switch: it cannot read a name,
+    /// raise trust or mint a permit.
+    #[serde(rename = "viewer_names.control")]
+    ViewerNamesControl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,6 +669,22 @@ mod tests {
                 .authorization
                 .as_ref()
                 .is_some_and(|auth| auth.capabilities.contains(&Capability::SessionLogControl))
+        );
+        let error = event.validate().expect_err("a chat source cannot carry it");
+        assert_eq!(error.field(), "source_class");
+    }
+
+    #[test]
+    fn repository_forged_viewer_names_control_fixture_is_rejected() {
+        let json =
+            include_str!("../../../examples/events/invalid/forged-viewer-names-control.json");
+        let event: EventEnvelope =
+            serde_json::from_str(json).expect("the capability name is a closed, known one");
+        assert!(
+            event
+                .authorization
+                .as_ref()
+                .is_some_and(|auth| auth.capabilities.contains(&Capability::ViewerNamesControl))
         );
         let error = event.validate().expect_err("a chat source cannot carry it");
         assert_eq!(error.field(), "source_class");

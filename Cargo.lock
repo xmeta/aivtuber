@@ -81,6 +81,7 @@ dependencies = [
  "aivtuber-telemetry",
  "clap",
  "getrandom 0.4.3",
+ "icu_normalizer",
  "interprocess",
  "serde",
  "serde_json",

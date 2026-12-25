@@ -44,7 +44,8 @@ export type Capability =
   | "speech_input.control"
   | "persona.configure"
   | "initiative.control"
-  | "session_log.control";
+  | "session_log.control"
+  | "viewer_names.control";
 
 export const CAPABILITIES: readonly Capability[] = [
   "performer.mute",
@@ -62,6 +63,7 @@ export const CAPABILITIES: readonly Capability[] = [
   "persona.configure",
   "initiative.control",
   "session_log.control",
+  "viewer_names.control",
 ];
 
 export type AuthorizationMethod =

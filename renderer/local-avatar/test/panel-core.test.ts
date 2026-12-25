@@ -69,6 +69,10 @@ import {
   initiativeResultText,
   parseSessionLogState,
   sessionLogView,
+  parseViewerNamesState,
+  viewerNamesBody,
+  viewerNamesResultText,
+  viewerNamesView,
   sessionLogBody,
   sessionLogDeleteBody,
   sessionLogResultText,
@@ -2202,6 +2206,48 @@ const withSessionLog = (value: unknown) =>
     replies: [],
     avatar_url: null,
   });
+
+const viewerNames = (over: Record<string, unknown> = {}) => ({
+  enabled: false,
+  thinking_remote: false,
+  settings_save_failed: false,
+  given: 0,
+  left_out: 0,
+  ...over,
+});
+
+const withViewerNames = (value: unknown) => {
+  const state = withSessionLog(undefined)!;
+  return parseState({ ...state, status: { ...state.status, viewer_names: value } });
+};
+
+describe("viewer name switch (#633)", () => {
+  test("the card is hidden unless the host composed it, and a malformed state drops it", () => {
+    expect(viewerNamesView(withViewerNames(undefined))).toBeNull();
+    for (const bad of [viewerNames({ enabled: 1 }), viewerNames({ thinking_remote: "no" }), viewerNames({ given: -1 }), "text"]) {
+      expect(parseViewerNamesState(bad)).toBeNull();
+      expect(viewerNamesView(withViewerNames(bad))).toBeNull();
+    }
+  });
+
+  test("a cloud model is announced while the switch is still off, and only then", () => {
+    const cloud = viewerNamesView(withViewerNames(viewerNames({ thinking_remote: true })))!;
+    expect(cloud.checked).toBe(false);
+    expect(cloud.cloudNote).toContain("クラウド");
+    const local = viewerNamesView(withViewerNames(viewerNames({ enabled: true })))!;
+    expect(local.checked).toBe(true);
+    expect(local.cloudNote).toBeNull();
+    expect(local.warning).toBe("");
+    expect(viewerNamesView(withViewerNames(viewerNames({ settings_save_failed: true })))!.warning).toContain("保存できません");
+  });
+
+  test("the request body is a boolean and nothing else, and the result line is short", () => {
+    expect(viewerNamesBody(true)).toEqual({ enabled: true });
+    expect(viewerNamesResultText(true, true, "viewer names on", 200)).toBe("名前をAIに伝えるようにしました");
+    expect(viewerNamesResultText(false, true, "", 200)).toBe("名前をAIに伝えないようにしました");
+    expect(viewerNamesResultText(true, false, undefined, 503)).toContain("503");
+  });
+});
 
 describe("session conversation log switch (#463)", () => {
   test("the card is hidden unless the host composed it, and a malformed state drops it", () => {
