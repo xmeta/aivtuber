@@ -3960,9 +3960,11 @@ where
     fn reply_availability(&self, now_ms: u64) -> ReplyAvailability {
         match self.performer_busy_cause(now_ms) {
             Some(cause) => ReplyAvailability::Busy(cause),
-            // #632: a waiting donation speaks next; a chat reply started now
-            // would only be cut off by it.
-            None if self.donations.waiting() > 0 => ReplyAvailability::Busy(BusyCause::Speaking),
+            // #632: a donation that waits or is about to be dispatched speaks
+            // next; a chat reply started now would only be cut off by it.
+            None if self.donations.waiting() > 0 || self.donations.in_progress() => {
+                ReplyAvailability::Busy(BusyCause::Speaking)
+            }
             None => ReplyAvailability::Available,
         }
     }

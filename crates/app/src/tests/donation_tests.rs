@@ -281,6 +281,9 @@ fn a_thank_you_replaced_before_it_was_heard_is_given_later() {
             let metrics = rig.app.donation_metrics();
             assert_eq!((metrics.retried, metrics.answered), (1, 1), "{kind:?}");
             assert_eq!(metrics.lost(), 0);
+            // The line that replaced it was answered too, not cut off in turn.
+            assert_eq!(spoken(&rig).len(), 2, "{kind:?}");
+            assert_eq!(rig.app.generation_fallback_counts().superseded, 1);
         }
     }
 }

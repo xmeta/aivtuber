@@ -91,7 +91,7 @@ impl DonationQueue {
         self.waiting.len()
     }
 
-    fn in_progress(&self) -> bool {
+    pub(crate) fn in_progress(&self) -> bool {
         self.current
             .as_ref()
             .is_some_and(|current| current.pending.is_some())
@@ -258,10 +258,17 @@ where
         self.donations.expire(now_ms);
         // With the burst lane, chat waits for a waiting donation, so the queue
         // can let the current reply finish. Without it chat never yields, and
-        // the donation takes over as a new one would.
+        // the donation takes over as a new one would. A retried one never does:
+        // it would cut off the very reply that replaced it.
+        let yields = self.chat_burst.is_some()
+            || self
+                .donations
+                .waiting
+                .front()
+                .is_some_and(|item| item.retried);
         if self.donations.waiting() == 0
             || self.donation_must_wait(now_ms)
-            || (self.chat_burst.is_some() && self.performer_busy_cause(now_ms).is_some())
+            || (yields && self.performer_busy_cause(now_ms).is_some())
         {
             return Ok(());
         }
