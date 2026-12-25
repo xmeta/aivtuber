@@ -237,13 +237,28 @@ fn without_the_capability_nothing_changes() {
         ("avatar.select", Some("sample")),
         ("avatar.delete", Some(hash.as_str())),
         ("avatar.discard", None),
+        ("avatar.captions", Some("off")),
     ] {
         let response = s.act(action, argument);
         assert!(!response.ok, "{action}: {response:?}");
     }
     let status = s.rig.app.avatar_status().unwrap();
+    assert!(status.captions);
     assert!(status.pending.is_none() && status.models.is_empty());
     assert_eq!(status.active, "sample");
+}
+
+#[test]
+fn the_caption_switch_goes_through_the_ingress_and_is_audited() {
+    let mut s = Setup::full();
+    assert!(s.act("avatar.captions", Some("off")).ok);
+    assert!(!s.rig.app.avatar_status().unwrap().captions);
+    assert!(!s.act("avatar.captions", None).ok);
+    assert!(s.act("avatar.captions", Some("on")).ok);
+    assert!(s.rig.app.avatar_status().unwrap().captions);
+    assert!(s.audit().iter().any(
+        |(d, detail)| d == "operator_accepted" && detail.starts_with("action=avatar.captions")
+    ));
 }
 
 #[test]

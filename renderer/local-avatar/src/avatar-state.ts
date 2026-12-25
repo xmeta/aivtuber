@@ -48,6 +48,8 @@ export class AvatarState {
   readonly target: Values = zeroValues();
   /// What is applied to the model this frame (interpolating toward `target`).
   readonly current: Values = zeroValues();
+  /// The line being spoken, or "" for none. Shown by caption.ts.
+  caption = "";
   private gesture: { kind: GesturePreset; t: number; amplitude: number } | null = null;
 
   /// Applies one command to the target. Returns a reject reason, or null.
@@ -80,6 +82,9 @@ export class AvatarState {
           amplitude: Math.min(GESTURE_AMPLITUDE_CAP, Math.max(0, cmd.amplitude)),
         };
         return null;
+      case "caption":
+        this.caption = cmd.text;
+        return null;
       case "reset":
         this.snapToNeutral();
         return null;
@@ -92,6 +97,7 @@ export class AvatarState {
     Object.assign(this.target, zeroValues());
     Object.assign(this.current, zeroValues());
     this.gesture = null;
+    this.caption = "";
   }
 
   /// Advances interpolation by `dtSeconds` of frame time.

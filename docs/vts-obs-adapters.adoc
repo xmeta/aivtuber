@@ -214,13 +214,25 @@ During quiet moments, the chest and shoulders rise through a short inhale, lower
 
 To switch the motion off (the rest pose stays), add `&idle=0` to the launch URL; the page deliberately does not follow `prefers-reduced-motion`: the avatar's motion is the broadcast content, and the audience is the stream viewer rather than the person whose OS setting it is. Windows reports reduced motion whenever "Animation effects" is off, which an OBS Browser Source inherits, so honoring it would silently freeze the avatar with no way to see why; host-commanded gestures and visemes are not gated on it either. With `debug=1` the state snapshot reports the flag as `idle`.
 
+=== Subtitles (#631)
+
+The page shows what the performer is saying at the bottom of the frame, for chat replies, initiatives, cached reactions and voice conversation alike, with every renderer (VRM, Mesh Avatar Studio, Inochi2D). It is on by default. 「話している内容を字幕で表示する」 in the panel's 「OBS に映す」 card (or `aivtuberctl avatar captions on|off`) switches it live and is remembered; without the avatar store there is no switch and subtitles stay on.
+
+* The text is the published display text of the phrase, not the reading sent to the voice. It appears at the phrase's logical start, never when the audio is merely queued ahead, and it is replaced by the next phrase.
+* After the last phrase it stays for 1.5 seconds. Stop, mute, barge-in and any other cancellation remove it at once.
+* On the wire it is the `caption` command (`{"op":"caption","text":"..."}`, at most 400 characters, no control characters, empty clears). The host keeps it as state rather than in the bounded command queue, so a full queue or an expired command cannot leave an old line on the stream. A reloaded page starts empty and shows the next phrase.
+* The page inserts it as text only, never as HTML. Text beyond one phrase (over 100 characters, when phrase mode is off) is shown smaller so that it stays below the face.
+* To restyle it, use the Browser Source's *Custom CSS*, for example `#caption { bottom: 10%; background: none; }`.
+
+VTube Studio and PuruPuru PNGTuber outputs have no subtitles.
+
 === OBS Browser Source capture (no paid software)
 
 . Start the runtime as above and copy the `local avatar renderer URL` printed on stderr (`http://127.0.0.1:<port>/?token=...`). The token changes on every launch, so update the source URL after each restart.
 +
 The operation panel also has an 「OBS 用の URL をコピー」 button (#458) that copies the same URL through the clipboard API in the loopback panel page (the URL is kept in page memory only; when the clipboard is unavailable it is shown selected in a read-only field). An avatar page opened without a valid token, or with a refused one, shows a visible Japanese message pointing at that button; the message never contains the token.
 . In OBS add a *Browser* source, paste that URL, and set *Width* and *Height* to your canvas, for example 1920 and 1080 (a portrait source such as 1080 by 1920 also works; the camera backs away to keep the avatar's shoulders in frame).
-. Leave *Custom CSS* empty and keep *Shutdown source when not visible* off, otherwise the page disconnects and returns to neutral whenever the scene is hidden.
+. Leave *Custom CSS* empty (unless you restyle the subtitles) and keep *Shutdown source when not visible* off, otherwise the page disconnects and returns to neutral whenever the scene is hidden.
 . The page background and canvas are transparent (`alpha` canvas, `clear alpha 0`), so the avatar composites over your scene without a chroma key. Do not add a background color in OBS.
 . The page runs entirely in OBS's embedded browser (CEF/Chromium, WebGL2). It uses `requestAnimationFrame`, so its frame rate follows the Browser source's FPS setting.
 

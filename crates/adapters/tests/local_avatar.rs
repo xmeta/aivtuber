@@ -197,6 +197,65 @@ fn valid_fixtures_round_trip_and_invalid_fixtures_are_refused() {
     assert!(RendererFrame::parse(&oversized).is_err());
 }
 
+fn caption(text: &str) -> WireCommand {
+    WireCommand::Caption {
+        text: text.to_owned(),
+    }
+}
+
+#[test]
+fn the_largest_caption_still_fits_one_frame() {
+    for c in ["😀", "\"", "\\", "字"] {
+        let text = aivtuber_adapters::caption_text(&c.repeat(5_000));
+        assert_eq!(text.chars().count(), aivtuber_adapters::MAX_CAPTION_CHARS);
+        assert!(text.ends_with('…'));
+        let frame = HostFrame::new(&"e".repeat(64), u64::MAX, caption(&text));
+        assert_eq!(HostFrame::parse(&frame.to_json()).expect("fits"), frame);
+    }
+    assert_eq!(
+        aivtuber_adapters::caption_text(" 一行目\r\n二行目\u{0} "),
+        "一行目 二行目"
+    );
+}
+
+#[test]
+fn a_caption_is_state_a_full_queue_cannot_lose_and_a_new_page_does_not_replay() {
+    let mut full = config();
+    full.queue_capacity = 0; // every queued command is refused
+    let (server, handle) = start(full);
+    handle.set_caption(Some("接続前の発話"));
+    let mut page = Mock::connect(&server, "e1");
+    page.become_ready(&handle);
+    page.ack(1);
+    assert_eq!(page.recv_within(Duration::from_millis(100)), None);
+
+    handle.set_caption(Some("こんにちは"));
+    assert_eq!(page.recv().cmd, caption("こんにちは"));
+    handle.set_caption(Some("こんにちは")); // unchanged: nothing is sent
+    handle.set_caption(None);
+    assert_eq!(page.recv().cmd, caption(""));
+
+    // The operator switch acts on the line being spoken, both ways.
+    handle.set_caption(Some("話している途中"));
+    assert_eq!(page.recv().cmd, caption("話している途中"));
+    handle.set_captions_enabled(false);
+    assert_eq!(page.recv().cmd, caption(""));
+    handle.set_captions_enabled(true);
+    assert_eq!(page.recv().cmd, caption("話している途中"));
+
+    handle.set_caption(Some("再読み込み前"));
+    assert_eq!(page.recv().cmd, caption("再読み込み前"));
+    drop(page);
+    wait_until("disconnected", || {
+        handle.health().state == LocalAvatarState::Disconnected
+    });
+    let mut reloaded = Mock::connect(&server, "e2");
+    reloaded.become_ready(&handle);
+    assert_eq!(reloaded.recv_within(Duration::from_millis(100)), None);
+    handle.set_caption(Some("次の発話"));
+    assert_eq!(reloaded.recv().cmd, caption("次の発話"));
+}
+
 #[test]
 fn handshake_ready_reset_commands_and_acks() {
     let (server, handle) = start(config());

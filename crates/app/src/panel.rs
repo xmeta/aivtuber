@@ -19,7 +19,8 @@
 //!   `ingress.control`, on their own queue too; the request names a platform
 //!   and a validated target only) and the avatar choice of #362
 //!   (`avatar.upload` for a file the HTTP layer staged and hashed,
-//!   `avatar.confirm`, `avatar.select`, `avatar.delete`, `avatar.discard`, all
+//!   `avatar.confirm`, `avatar.select`, `avatar.delete`, `avatar.discard`,
+//!   `avatar.captions` for the subtitle switch of #631, all
 //!   `avatar.configure`, again on their own queue; a model is named by content
 //!   hash only) and voice input of #400 (`speech_input.enable`,
 //!   `speech_input.disable`, both `speech_input.control`, on their own queue;
@@ -303,6 +304,7 @@ impl PanelService {
                 | PanelRequest::AvatarSelect(_)
                 | PanelRequest::AvatarDelete(_)
                 | PanelRequest::AvatarDiscard
+                | PanelRequest::AvatarCaptions { .. }
                 | PanelRequest::SpeechInput { .. }
                 | PanelRequest::SpeechInputDevice(_)
                 | PanelRequest::SpeechInputDuplex { .. }
@@ -421,6 +423,8 @@ impl PanelService {
                 PanelRequest::AvatarSelect(id) => ("avatar.select", Some(id)),
                 PanelRequest::AvatarDelete(id) => ("avatar.delete", Some(id)),
                 PanelRequest::AvatarDiscard => ("avatar.discard", None),
+                PanelRequest::AvatarCaptions { enabled: true } => ("avatar.captions", Some("on")),
+                PanelRequest::AvatarCaptions { enabled: false } => ("avatar.captions", Some("off")),
                 _ => {
                     command.respond(false, "not an avatar request");
                     continue;

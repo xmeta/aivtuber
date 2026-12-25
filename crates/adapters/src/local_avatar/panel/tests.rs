@@ -2060,6 +2060,11 @@ fn avatar_requests_name_a_model_by_hash_only() {
             "{}".to_owned(),
             PanelRequest::AvatarDiscard,
         ),
+        (
+            "/api/avatar/captions",
+            "{\"enabled\":false}".to_owned(),
+            PanelRequest::AvatarCaptions { enabled: false },
+        ),
     ];
     for (path, body, expected) in cases {
         let response = thread::scope(|s| {
@@ -2095,6 +2100,13 @@ fn avatar_requests_name_a_model_by_hash_only() {
             assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
         }
     }
+    for body in ["{}", "{\"enabled\":1}", "{\"enabled\":true,\"text\":\"x\"}"] {
+        assert_eq!(
+            post(&f, "/api/avatar/captions", &headers, body).status,
+            400,
+            "{body}"
+        );
+    }
     for body in ["{\"id\":\"sample\"}", "not json", "[]"] {
         assert_eq!(
             post(&f, "/api/avatar/discard", &headers, body).status,
@@ -2118,6 +2130,7 @@ fn avatar_requests_need_origin_and_secret_like_every_state_change() {
         "/api/avatar/confirm",
         "/api/avatar/select",
         "/api/avatar/delete",
+        "/api/avatar/captions",
         "/api/avatar/discard",
     ] {
         let mut foreign = with(&good, "origin");

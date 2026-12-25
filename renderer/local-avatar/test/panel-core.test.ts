@@ -67,6 +67,7 @@ import {
   initiativeView,
   initiativeBody,
   initiativeResultText,
+  captionsResultText,
   parseSessionLogState,
   sessionLogView,
   sessionLogBody,
@@ -2377,5 +2378,23 @@ describe("panel page layout", () => {
     expect(header).toContain('id="mute"');
     expect(header).toContain('id="control-result"');
     expect(header).not.toContain('id="shutdown"');
+  });
+});
+
+describe("subtitle switch (#631)", () => {
+  const base = {
+    active: "sample", active_id: null, credit: null, sample: null, models: [], pending: null,
+    max_models: 5, max_upload_bytes: 1024, renderer_model: null, last_error: null, save_error: null,
+  };
+  test("is passed on as a boolean, absent for an older app, refused otherwise", () => {
+    expect(parseAvatarState({ ...base, captions: false })!.captions).toBe(false);
+    expect("captions" in parseAvatarState(base)!).toBe(false);
+    expect(parseAvatarState({ ...base, captions: "off" })).toBeNull();
+  });
+  test("says what happened, and when the choice was not saved", () => {
+    expect(captionsResultText(true, true, "captions on", 200)).toBe("字幕を表示します");
+    expect(captionsResultText(false, true, "captions off", 200)).toBe("字幕を消しました");
+    expect(captionsResultText(false, true, "captions off (the choice could not be saved)", 200)).toContain("保存できなかった");
+    expect(captionsResultText(true, false, undefined, 503)).toContain("503");
   });
 });

@@ -204,6 +204,15 @@ pub(crate) struct Inner {
     /// SHA-256 of the model bytes the connected page reported in its `hello`
     /// (#362); `None` while no page is connected.
     pub renderer_model: Option<String>,
+    /// What the page should show as the caption now (empty: nothing). Held as
+    /// state, not queued, so a full queue or an expired command can never
+    /// leave an old line on the stream.
+    pub caption: String,
+    /// The operator switch. While off the page is told to show nothing.
+    pub captions_enabled: bool,
+    /// Bumped by every caption change; a session sends only changes made after
+    /// it began, so a reloaded page never replays one.
+    pub caption_revision: u64,
 }
 
 /// Which model file the page is served (#362). `path: None` means the sample
@@ -260,6 +269,9 @@ impl Shared {
                 sessions_seen: 0,
                 selection_revision: 0,
                 renderer_model: None,
+                caption: String::new(),
+                captions_enabled: true,
+                caption_revision: 0,
             }),
             model: Mutex::new(ActiveModel::default()),
             token,
@@ -306,6 +318,31 @@ impl LocalAvatarHandle {
             enqueued: Instant::now(),
         });
         Ok(())
+    }
+
+    /// Replaces the caption the page shows; `None` clears it. Never blocks.
+    /// The text is flattened and bounded by [`caption_text`].
+    pub fn set_caption(&self, text: Option<&str>) {
+        let next = text.map(caption_text).unwrap_or_default();
+        let mut inner = self.shared.lock();
+        if inner.caption != next {
+            inner.caption = next;
+            inner.caption_revision += 1;
+        }
+    }
+
+    /// The operator's caption switch, on by default. It applies to the line on
+    /// screen at once, and so does turning it back on while speech goes on.
+    pub fn set_captions_enabled(&self, enabled: bool) {
+        let mut inner = self.shared.lock();
+        if inner.captions_enabled != enabled {
+            inner.captions_enabled = enabled;
+            inner.caption_revision += 1;
+        }
+    }
+
+    pub fn captions_enabled(&self) -> bool {
+        self.shared.lock().captions_enabled
     }
 
     /// Counts a preset that was deliberately not sent (unsupported by the
