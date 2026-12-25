@@ -3031,6 +3031,7 @@ where
             if let Some(generation) = stop.playing.first().map(|plan| plan.generation) {
                 record.avatar_reset = Some(self.reset_avatar_neutral(generation, at_ms));
             }
+            self.drop_lingering_caption(at_ms);
         }
         record.decision_to_stop_micros = elapsed_us(started);
         let barge_in = self.speech_barge_in.as_mut()?;
@@ -6279,6 +6280,18 @@ where
     fn show_caption(&mut self, text: Option<&str>) {
         if let Err(error) = self.avatar.caption(text) {
             self.health.avatar_error = Some(error.to_string());
+        }
+    }
+
+    /// The rest of a reply was cut in the gap between two phrases: nothing was
+    /// playing, so the finished phrase's caption must not linger into the
+    /// interruption. The caption of speech that keeps playing stays.
+    fn drop_lingering_caption(&mut self, at_ms: u64) {
+        let ended = self.caption.generation().is_some_and(|generation| {
+            !command_not_cancelled(self.performer.scheduler(), generation, at_ms)
+        });
+        if ended && self.caption.take() {
+            self.show_caption(None);
         }
     }
 

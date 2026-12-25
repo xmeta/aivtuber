@@ -1132,6 +1132,10 @@ fn the_caption_follows_the_phrase_being_spoken_and_comes_down_after_the_last_one
         now >= last_end + crate::caption::CAPTION_LINGER_MS,
         "cleared at {now}, speech ended at {last_end}"
     );
+    assert!(
+        now <= last_end + crate::caption::CAPTION_LINGER_MS + 100,
+        "cleared at {now}, speech ended at {last_end}"
+    );
     let shown = captions.lock().unwrap().clone();
     assert_eq!(shown.iter().filter(|text| text.is_empty()).count(), 1);
     rig.app.tick(now + 10_000);
@@ -1153,6 +1157,36 @@ fn an_operator_stop_takes_the_caption_down_at_once() {
         [PHRASE_A, ""],
         "the queued-ahead phrase never gets a caption"
     );
+}
+
+#[test]
+fn a_barge_in_takes_the_caption_down_even_in_the_gap_between_phrases() {
+    let mut tts = PhraseTts::new();
+    tts.block_on_call = Some(1);
+    let mut rig = rig_with(phrased(), &three_phrase_reply(), tts);
+    rig.app = initiative_tests::with_voice_floor(rig.app)
+        .with_barge_in(BargeInConfig::default())
+        .expect("barge-in");
+    let avatar = RecordingAvatar::default();
+    let captions = Arc::clone(&avatar.captions);
+    rig.app.avatar = Box::new(avatar);
+    submit(&mut rig, 30, 0);
+    wait_until(&mut rig, 0, |rig| {
+        audio_count(rig) == 1 && rig.tts_calls.load(Ordering::SeqCst) == 2
+    });
+
+    // The user starts talking near the end of phrase 1, which then finishes
+    // while phrase 2 is still being synthesized: nothing is playing.
+    let a_ms = duration_of(PHRASE_A);
+    initiative_tests::voice_starts(&mut rig.app, a_ms - 200);
+    rig.app.tick(a_ms + 10);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A]);
+    let at_ms = a_ms + 250;
+    rig.app.note_speech_feed_heartbeat(at_ms);
+    let record = rig.app.service_barge_in(at_ms).expect("barge-in");
+    assert_eq!(record.cancelled_playing, 0);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A, ""]);
+    rig.release.store(true, Ordering::SeqCst);
 }
 
 #[test]

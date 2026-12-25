@@ -285,7 +285,7 @@ For a production executable smoke without LLM/TTS downloads or live audio, use a
 Adapter-private and versioned; it is deliberately not under `schemas/`. Fixtures: `crates/adapters/tests/fixtures/local-avatar-1/`.
 
 ----
-host -> renderer:  {v, epoch, seq, cmd}   cmd.op = expression | gesture | gaze | viseme | reset
+host -> renderer:  {v, epoch, seq, cmd}   cmd.op = expression | gesture | gaze | viseme | reset | caption
 renderer -> host:  hello{v, epoch, model_hash, profile} | ready{epoch} | ack{epoch, seq} | reject{epoch, seq, reason}
 ----
 

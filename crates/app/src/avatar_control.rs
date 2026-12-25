@@ -188,6 +188,9 @@ pub struct AvatarController {
     env: AvatarEnvironment,
     handle: LocalAvatarHandle,
     active: Choice,
+    /// What the settings file names. Startup may show another model (an
+    /// environment override, a missing file) without replacing this choice.
+    saved: Choice,
     /// Most recently used first; at most [`MAX_RECENT`].
     recent: Vec<String>,
     sample: Option<AvatarModelInfo>,
@@ -394,6 +397,7 @@ impl AvatarController {
         let (mut active, recent, captions) =
             read_settings(&env.settings).unwrap_or((Choice::Sample, Vec::new(), true));
         handle.set_captions_enabled(captions);
+        let saved = active.clone();
         if let Choice::Stored(id) = &active
             && local_models.iter().any(|m| &m.choice == id)
         {
@@ -419,6 +423,7 @@ impl AvatarController {
             env,
             handle,
             active,
+            saved,
             recent,
             sample,
             models,
@@ -546,10 +551,16 @@ impl AvatarController {
         self.env.pending_dir().join(format!("{hash}.vrm"))
     }
 
+    /// Saves the active model as the operator's choice.
     fn save(&mut self) {
+        self.saved = self.active.clone();
+        self.write_settings();
+    }
+
+    fn write_settings(&mut self) {
         let file = SettingsFile {
             schema: SETTINGS_SCHEMA.to_owned(),
-            active: match &self.active {
+            active: match &self.saved {
                 Choice::Sample => SAMPLE_ID.to_owned(),
                 Choice::Stored(hash) => hash.clone(),
                 Choice::Local(id) => id.clone(),
@@ -707,7 +718,7 @@ impl AvatarController {
             _ => return Err("refused: captions are on or off".to_owned()),
         };
         self.handle.set_captions_enabled(enabled);
-        self.save();
+        self.write_settings();
         Ok(match &self.save_error {
             None => format!("captions {argument}"),
             Some(why) => format!("captions {argument} ({why})"),
@@ -1049,6 +1060,27 @@ mod tests {
         assert!(!saved().contains("captions"));
         drop(c);
         assert!(rig.open().status().captions);
+    }
+
+    #[test]
+    fn the_caption_switch_never_replaces_a_saved_model_that_is_not_showing() {
+        let rig = Rig::new("captions-missing-model");
+        let mut c = rig.open();
+        let hash = rig.stage(&named("Alice"));
+        c.upload(&hash).unwrap();
+        c.confirm(&hash).unwrap();
+        let stored = c.model_path(&hash);
+        drop(c);
+        let aside = stored.with_extension("aside");
+        fs::rename(&stored, &aside).unwrap();
+        let mut c = rig.open();
+        assert_eq!(c.status().active, SAMPLE_ID);
+        c.set_captions("off").unwrap();
+        drop(c);
+        fs::rename(&aside, &stored).unwrap();
+        let c = rig.open();
+        assert_eq!(c.status().active, hash);
+        assert!(!c.status().captions);
     }
 
     #[test]

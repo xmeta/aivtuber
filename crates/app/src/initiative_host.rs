@@ -661,6 +661,7 @@ where
             if let Some(generation) = stop.playing.first().map(|plan| plan.generation) {
                 let _ = self.reset_avatar_neutral(generation, at_ms);
             }
+            self.drop_lingering_caption(at_ms);
         }
     }
 
