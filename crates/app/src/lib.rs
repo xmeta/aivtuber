@@ -6313,7 +6313,9 @@ where
         };
         if let Some(text) = asset.speech.as_ref().and_then(|s| s.text.as_deref()) {
             // #633: what is kept of a reply never names the viewer.
+            // It stays known until the whole reply was heard, however long it is.
             let text = &self.without_viewer_name(&command.event_id, text);
+            self.note_viewer_name_heard(&command.event_id, command.at_ms);
             self.recent_replies.record(&command.event_id, text);
             self.note_recent_turn(&command.event_id, text, command.at_ms);
             let generated = asset

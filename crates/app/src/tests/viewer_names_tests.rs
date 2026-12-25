@@ -354,3 +354,86 @@ fn a_reply_with_a_name_is_no_memory_in_any_spelling_and_others_still_are() {
         .consolidate_committed_reply(&event, "次回はほしぞらとホロウナイトを遊ぶね", 1);
     assert_eq!(kept(&rig), 1);
 }
+
+#[test]
+fn a_reply_longer_than_the_retention_time_is_still_kept_out() {
+    /// Every phrase takes 25 seconds to say.
+    struct SlowTts(AtomicUsize);
+    impl TtsEngine for SlowTts {
+        fn synthesize<'a>(&'a self, _: &'a SpeechRequest) -> EngineFuture<'a, SpeechArtifact> {
+            let call = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(SpeechArtifact {
+                    audio_ref: format!("audio://generated/slow-{call}.wav"),
+                    duration_ms: 25_000,
+                    viseme_ref: None,
+                })
+            })
+        }
+
+        fn identity(&self) -> TtsBackendIdentity {
+            MockTts::default().identity()
+        }
+    }
+    let mut rig = rig("long");
+    let reply: String = (1..=12)
+        .map(|n| format!("次回はほしぞらと{NAME}でゲーム{n}を遊ぶね。"))
+        .collect();
+    rig.app = rig.app.with_generation(
+        generative_runtime(
+            MockThinking {
+                reply,
+                failure: None,
+            },
+            SlowTts(AtomicUsize::new(0)),
+        )
+        .with_phrase_mode(PhraseMode::Phrased(
+            aivtuber_generative::PhraseConfig::default(),
+        ))
+        .expect("phrase mode"),
+    );
+    rig.switch(true);
+    let mut event = chat_event(1);
+    event.payload.insert("viewer_name".to_owned(), json!(NAME));
+    let raw = serde_json::to_vec(&event).expect("event json");
+    rig.app.process_content_bytes(&raw, 0, 1).expect("event");
+    let mut last_heard = 0;
+    let mut heard = 0;
+    for step in 0..=700 {
+        rig.app.tick(step * 500);
+        let now_heard = rig
+            .app
+            .recent_replies()
+            .items()
+            .map(|reply| reply.text.len())
+            .sum::<usize>();
+        if now_heard != heard {
+            (heard, last_heard) = (now_heard, step * 500);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(last_heard > 200_000, "last phrase heard at {last_heard} ms");
+    let log = rig.log_text();
+    let writer = rig.app.memory_writer_metrics().expect("writer");
+    assert_eq!(writer.written, 0);
+    for text in [&log, &format!("{:?}", rig.app.recent_replies())] {
+        assert!(!text.contains(NAME), "{text}");
+    }
+    assert!(!log.contains("ゲーム"), "{log}");
+}
+
+#[test]
+fn the_cloud_notice_covers_the_affect_judge() {
+    let mut rig = rig("judge");
+    let remote = |rig: &Rig| {
+        rig.app
+            .viewer_names_status()
+            .expect("status")
+            .thinking_remote
+    };
+    assert!(!remote(&rig));
+    rig.app = rig
+        .app
+        .with_affect_judge_stats(aivtuber_generative::AffectJudgeStats::default());
+    assert!(remote(&rig));
+}

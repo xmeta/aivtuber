@@ -35,15 +35,15 @@ use std::path::PathBuf;
 /// Where the switch is remembered; the feature is composed only with it.
 pub const VIEWER_NAMES_SETTINGS_VAR: &str = "AIVTUBER_VIEWER_NAMES_SETTINGS";
 const SETTINGS_SCHEMA: &str = "local-viewer-names-settings/1";
-/// Names held at once. Beyond it the oldest unused name goes first.
 /// Stands in the session log for the words of a reply that was given a name.
 pub(crate) const NAMED_REPLY_LOG_TEXT: &str =
     "(返事の本文は記録していません: 視聴者の名前をAIに渡した返事)";
+/// Names held at once. Beyond it the oldest unused name goes first.
 const MAX_ENTRIES: usize = 256;
 /// How long a name waits for its reply (longer than any reply may wait).
 const WAITING_TTL_MS: u64 = 600_000;
-/// How long a name that was given stays known, so that the words of the reply
-/// can still be stored without it.
+/// How long a name stays known after its request, and after each phrase of the
+/// reply that is heard, so that the words can still be stored without it.
 const GIVEN_TTL_MS: u64 = 180_000;
 
 /// The switch and counters for the operator status. Never a name.
@@ -139,14 +139,17 @@ impl ViewerNames {
         }
     }
 
-    fn remember(&mut self, event_id: &str, actor: Option<String>, raw: &str, at_ms: u64) {
-        // A repeated event id never inherits the earlier author's name; one that
-        // a request already carried stays known only to be replaced.
+    /// A repeated event id never inherits the earlier author's name; one that a
+    /// request already carried stays known only to be replaced.
+    fn retire(&mut self, event_id: &str) {
         self.entries
             .retain(|entry| entry.given || entry.event_id != event_id);
         for entry in &mut self.entries {
             entry.erased |= entry.event_id == event_id;
         }
+    }
+
+    fn remember(&mut self, event_id: &str, actor: Option<String>, raw: &str, at_ms: u64) {
         let Some(name) = clean_viewer_name(raw) else {
             self.left_out = self.left_out.saturating_add(1);
             return;
@@ -192,6 +195,16 @@ impl ViewerNames {
                 entry.given && (entry.event_id == event_id || entry.event_id == root)
             })
             .map(|entry| entry.name.as_str())
+    }
+
+    /// The reply is still being spoken: its name stays known.
+    fn keep_known(&mut self, event_id: &str, now_ms: u64) {
+        let root = PhraseLink::root_event_id(event_id);
+        for entry in &mut self.entries {
+            if entry.given && (entry.event_id == event_id || entry.event_id == root) {
+                entry.at_ms = entry.at_ms.max(now_ms);
+            }
+        }
     }
 
     /// A viewer erased their data. A name already in a request is only kept to
@@ -258,9 +271,13 @@ where
     /// on and the event is a viewer's chat line or donation.
     pub(crate) fn take_viewer_name(&mut self, event: &mut EventEnvelope, at_ms: u64) {
         let raw = event.payload.remove(VIEWER_NAME_PAYLOAD_KEY);
-        let Some(names) = self.viewer_names.as_mut().filter(|names| names.enabled) else {
+        let Some(names) = self.viewer_names.as_mut() else {
             return;
         };
+        names.retire(&event.event_id);
+        if !names.enabled {
+            return;
+        }
         let from_viewer = matches!(
             (event.kind, event.source_class),
             (EventKind::ChatMessage, SourceClass::PublicChat)
@@ -327,6 +344,12 @@ where
         self.viewer_names
             .as_ref()
             .is_some_and(|names| names.given_names(event_id).next().is_some())
+    }
+
+    pub(crate) fn note_viewer_name_heard(&mut self, event_id: &str, now_ms: u64) {
+        if let Some(names) = self.viewer_names.as_mut() {
+            names.keep_known(event_id, now_ms);
+        }
     }
 
     pub(crate) fn erase_viewer_name(&mut self, source: &str, actor: &str) {
@@ -426,8 +449,8 @@ fn without_brackets(text: &str) -> String {
 /// Honorifics after which a word is taken to be the name as the model chose to
 /// write it ("Alice" spoken as "アリスさん", "太郎" as "たろうくん").
 const HONORIFICS: [&str; 5] = ["さん", "ちゃん", "くん", "さま", "様"];
-/// Words before an honorific that are not names ("皆さん", "お客様", "たくさん").
-const NOT_NAMES: [&str; 14] = [
+/// Words before an honorific that are not names: "皆さん", "お客様", "同様".
+const NOT_NAMES: [&str; 27] = [
     "皆",
     "みな",
     "みんな",
@@ -437,12 +460,38 @@ const NOT_NAMES: [&str; 14] = [
     "父",
     "兄",
     "姉",
+    "同",
+    "模",
+    "仕",
+    "れ",
+    "その",
+    "この",
+    "どの",
     "かあ",
     "とう",
     "にい",
     "ねえ",
-    "たく",
+    "おかあ",
+    "おとう",
+    "おにい",
+    "おねえ",
+    "つかれ",
+    "おつかれ",
+    "ごちそう",
 ];
+
+/// Whether `word`, `honorific` and what follows are ordinary Japanese rather
+/// than a name: "たくさん", "ちゃんと", "さまざま", "様子", "散歩" as "さんぽ".
+fn ordinary_words(word: &str, honorific: &str, after: &str) -> bool {
+    let goes_on = match honorific {
+        "ちゃん" => after.starts_with('と'),
+        "さん" => after.starts_with('ぽ'),
+        "さま" => after.starts_with('ざ'),
+        "様" => after.starts_with(['子', '々', '式', '相', '態']),
+        _ => false,
+    };
+    goes_on || word.ends_with("たく") || NOT_NAMES.contains(&word)
+}
 
 /// Every appearance of `name`, of its parts, and of the word before an
 /// honorific, replaced by a word for "viewer". For replies that carried a name
@@ -450,7 +499,16 @@ const NOT_NAMES: [&str; 14] = [
 fn replace_name(text: &str, name: &str) -> String {
     let japanese = text.chars().any(|c| matches!(c, '\u{3040}'..='\u{30FF}'));
     let stand_in = if japanese { "視聴者" } else { "viewer" };
+    // The name is NFKC. The reply is normalised only when that finds the name
+    // ("Ａｌｉｃｅ"), so that other text keeps its own punctuation.
+    let normalized = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(text);
     let mut out = replace_one(text, name, stand_in);
+    if out == text {
+        let found = replace_one(&normalized, name, stand_in);
+        if found != normalized {
+            out = found;
+        }
+    }
     for part in name_parts(name) {
         out = replace_one(&out, &part, stand_in);
     }
@@ -481,12 +539,14 @@ fn name_parts(name: &str) -> Vec<String> {
     parts
 }
 
-/// Case-insensitive; an ASCII edge must not be inside a longer ASCII word.
+/// Case-insensitive; an ASCII edge must not be inside a longer ASCII word, nor
+/// a single kanji (a name of its own, 日) inside a longer kanji word (今日).
 fn replace_one(text: &str, needle: &str, stand_in: &str) -> String {
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
     let chars: Vec<char> = text.chars().collect();
     let needle: Vec<char> = needle.chars().map(lower).collect();
     let word = |c: Option<&char>| c.is_some_and(char::is_ascii_alphanumeric);
+    let kanji = |c: Option<&char>| c.is_some_and(|c| matches!(c, '\u{4E00}'..='\u{9FFF}'));
     let mut out = String::new();
     let mut at = 0;
     while at < chars.len() {
@@ -498,7 +558,9 @@ fn replace_one(text: &str, needle: &str, stand_in: &str) -> String {
                 .zip(&needle)
                 .all(|(a, b)| lower(*a) == *b)
             && !(word(needle.first()) && at > 0 && word(chars.get(at - 1)))
-            && !(word(needle.last()) && word(chars.get(end)));
+            && !(word(needle.last()) && word(chars.get(end)))
+            && !(needle.len() == 1
+                && (kanji(chars.get(end)) || at > 0 && kanji(chars.get(at - 1))));
         if matches {
             out.push_str(stand_in);
             at = end;
@@ -520,16 +582,16 @@ fn replace_before(text: &str, honorific: &str, stand_in: &str) -> String {
     let mut parts = text.split(honorific).peekable();
     let mut out = String::new();
     while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
+        let Some(after) = parts.peek() else {
             out.push_str(part);
             break;
-        }
+        };
         let mut kept = part.trim_end_matches(other);
         if kept.len() == part.len() {
             kept = part.trim_end_matches(hiragana);
         }
         let word = &part[kept.len()..];
-        if word.is_empty() || NOT_NAMES.iter().any(|end| word.ends_with(end)) {
+        if word.is_empty() || ordinary_words(word, honorific, after) {
             out.push_str(part);
         } else {
             out.push_str(kept);
@@ -610,6 +672,21 @@ mod tests {
             ("Thanks, Alice!", "Alice2007", "Thanks, viewer!"),
             ("Jo, thanks. Joking", "Jo An", "viewer, thanks. Joking"),
             ("今日はいい天気だね", "Alice", "今日はいい天気だね"),
+            ("さとうさん、いとうさん", "佐藤", "視聴者さん、視聴者さん"),
+            ("大神さん、かとうくん", "Okami", "視聴者さん、視聴者くん"),
+            (
+                "おとうさん、おつかれさま",
+                "Alice",
+                "おとうさん、おつかれさま",
+            ),
+            ("ＡＬＩＣＥ、ありがとう！", "Alice", "視聴者、ありがとう!"),
+            ("葵、今日もありがとう", "葵", "視聴者、今日もありがとう"),
+            ("今日は一日雨", "日", "今日は一日雨"),
+            (
+                "今日はちゃんと寝てね。同様の様子、さまざまだね",
+                "Alice",
+                "今日はちゃんと寝てね。同様の様子、さまざまだね",
+            ),
         ] {
             assert_eq!(replace_name(text, name), expected);
         }
@@ -648,10 +725,13 @@ mod tests {
         let dir = crate::test_dir::TestDir::named("aivtuber-viewer-names-repeat");
         let mut names = ViewerNames::from_settings(dir.join("s.json"), false);
         names.remember("e", None, "はじめ", 0);
+        names.retire("e");
         names.remember("e", None, "🎮", 0);
         assert_eq!(names.name_for("e", 0), None);
         names.remember("e", None, "はじめ", 0);
         names.mark_given("e", 0);
+        names.retire("e");
+        assert_eq!(names.name_for("e", 0), None);
         names.remember("e", None, "つぎ", 0);
         assert_eq!(names.name_for("e", 0).as_deref(), Some("つぎ"));
         names.mark_given("e", 0);

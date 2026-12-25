@@ -491,17 +491,18 @@ pub const VIEWER_NAME_PAYLOAD_KEY: &str = "viewer_name";
 /// Longest display name a request may carry, in characters.
 pub const MAX_VIEWER_NAME_CHARS: usize = 30;
 
-/// The characters a display name may keep: letters, digits, a space and
-/// `_ - ・`. No quote, bracket, colon, slash or line break, so a name cannot
-/// look like markup, a link or the end of its slot.
+/// The characters a display name may keep: letters, digits, the signs of Indic,
+/// Thai and Lao scripts, a space and `_ - ・`. No quote, bracket, colon, slash
+/// or line break, so a name cannot look like markup, a link or the end of its
+/// slot.
 pub fn viewer_name_char(c: char) -> bool {
     // The Hangul fillers count as letters but show nothing.
     (c.is_alphanumeric() && !matches!(c, '\u{115F}' | '\u{1160}'))
         || matches!(c, ' ' | '_' | '-' | '・')
         // Vowel signs and marks of Indic scripts, Thai and Lao, which are not
         // letters by themselves; without them a name falls apart.
-        || matches!(c, '\u{0900}'..='\u{0DFF}' | '\u{0E31}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'
-            | '\u{0EB1}'..='\u{0ECE}') && !matches!(c, '\u{0964}' | '\u{0965}' | '\u{0970}')
+        || (matches!(c, '\u{0900}'..='\u{0DFF}' | '\u{0E31}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'
+            | '\u{0EB1}'..='\u{0ECE}') && !matches!(c, '\u{0964}' | '\u{0965}' | '\u{0970}'))
 }
 
 /// At most [`MAX_VIEWER_NAME_CHARS`] allowed characters with at least one

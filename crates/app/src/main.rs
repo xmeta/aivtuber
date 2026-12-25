@@ -585,20 +585,21 @@ fn run() -> Result<(), Box<dyn Error>> {
     // launcher names the remembered-choice file; off unless the operator turned
     // it on in the panel, and without it every name is dropped on arrival.
     if let Some(settings) = env_path(aivtuber_app::viewer_names::VIEWER_NAMES_SETTINGS_VAR) {
-        let names = aivtuber_app::viewer_names::ViewerNames::from_settings(
+        app = app.with_viewer_names(aivtuber_app::viewer_names::ViewerNames::from_settings(
             settings,
             thinking_leaves_machine,
-        );
-        eprintln!(
-            "viewer names: {} (switch in the panel){}",
-            if names.enabled() { "on" } else { "off" },
-            if names.enabled() && thinking_leaves_machine {
-                ", sent to the cloud model with the reply they belong to"
-            } else {
-                ""
-            }
-        );
-        app = app.with_viewer_names(names);
+        ));
+        if let Some(names) = app.viewer_names_status() {
+            eprintln!(
+                "viewer names: {} (switch in the panel){}",
+                if names.enabled { "on" } else { "off" },
+                if names.enabled && names.thinking_remote {
+                    ", sent to a cloud model with the reply they belong to"
+                } else {
+                    ""
+                }
+            );
+        }
     }
     // #321: the memory export needs the writer's live entries, so the endpoint
     // holds `memory.admin` only when the writer is composed.
