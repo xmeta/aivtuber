@@ -12,5 +12,8 @@
   {"name": "raw renderer name with illegal characters", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "expression", "preset": "VRMExpression.happy!", "intensity": 0.5}}},
   {"name": "expression intensity negative", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "expression", "preset": "joy", "intensity": -0.1}}},
   {"name": "gesture amplitude above range", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "gesture", "preset": "nod", "amplitude": 2.5}}},
+  {"name": "caption without text", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "caption"}}},
+  {"name": "caption with a control character", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "caption", "text": "a\nb"}}},
+  {"name": "caption names no speaker", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "caption", "text": "a", "event_id": "x"}}},
   {"name": "unknown op", "frame": {"v": 1, "epoch": "e1", "seq": 1, "cmd": {"op": "teleport"}}}
 ]

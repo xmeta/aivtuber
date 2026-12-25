@@ -5,6 +5,7 @@ mod aivis_bridge;
 mod audio_stop;
 mod avatar_control;
 mod budget;
+mod caption;
 mod chat_burst;
 mod chat_ingress;
 mod chibi_bridge;
@@ -290,6 +291,12 @@ pub trait AvatarOutput: Send {
     /// Refreshes output protocols that decay sparse visemes while their audio
     /// generation is still live. Called on the dispatch loop without I/O.
     fn refresh_viseme(&mut self, _is_live: &dyn Fn(u64) -> bool) {}
+
+    /// Show `text` as the caption of the speech that starts now, or clear it.
+    /// An output without a caption surface ignores it.
+    fn caption(&mut self, _text: Option<&str>) -> Result<(), EngineError> {
+        Ok(())
+    }
 
     /// Whether an `Expression` can show a partial intensity. A hotkey-style
     /// output cannot, so the face settle sends it only the baseline step.
@@ -1357,6 +1364,8 @@ where
     pending_avatar: PendingAvatar,
     /// Face settle after a reply (#447); `None` composes nothing.
     face_settle: Option<face_settle::FaceSettle>,
+    /// Which speech the caption on the avatar output belongs to.
+    caption: caption::CaptionTrack,
     /// Visual-only cue while a reply is generated (#82 S1); `None` composes nothing.
     thinking_cue: Option<thinking_cue::ThinkingCue>,
     /// lookahead により論理開始より前にバックエンドへ渡した音声コマンド (#354)。
@@ -1458,6 +1467,7 @@ where
             pending_audio: PendingAudio::default(),
             pending_avatar: PendingAvatar::default(),
             face_settle: None,
+            caption: caption::CaptionTrack::default(),
             thinking_cue: None,
             early_audio: Vec::new(),
             recent_replies: RecentReplies::default(),
@@ -2532,7 +2542,8 @@ where
     /// local ingress capability. `action` is `avatar.upload` (the argument is
     /// the hash of a file the panel staged), `avatar.confirm` (the pending
     /// candidate's hash), `avatar.select` (`sample` or a stored model's hash),
-    /// `avatar.delete` or `avatar.discard`. The detail returned (and audited)
+    /// `avatar.delete`, `avatar.discard` or `avatar.captions` (`on` / `off`).
+    /// The detail returned (and audited)
     /// holds the model name (bounded untrusted text) and the content hash,
     /// never file bytes. Nothing here blocks beyond a rename and a header read.
     pub fn configure_avatar(
@@ -2554,6 +2565,7 @@ where
             "avatar.select" => avatar.select(argument),
             "avatar.delete" => avatar.delete(argument),
             "avatar.discard" => avatar.discard(),
+            "avatar.captions" => avatar.set_captions(argument),
             _ => Err("not an avatar action".to_owned()),
         }
     }
@@ -3032,6 +3044,7 @@ where
             if let Some(generation) = stop.playing.first().map(|plan| plan.generation) {
                 record.avatar_reset = Some(self.reset_avatar_neutral(generation, at_ms));
             }
+            self.drop_lingering_caption(at_ms);
         }
         record.decision_to_stop_micros = elapsed_us(started);
         let barge_in = self.speech_barge_in.as_mut()?;
@@ -5843,6 +5856,7 @@ where
         self.service_thinking_cue(now_ms);
         self.dispatch_audio(now_ms);
         self.dispatch_avatar(now_ms);
+        self.service_caption(now_ms);
         self.service_face_settle(now_ms);
         self.drive_resynthesis();
         self.pump_speech_lifecycle();
@@ -6312,6 +6326,8 @@ where
             return;
         };
         if let Some(text) = asset.speech.as_ref().and_then(|s| s.text.as_deref()) {
+            self.caption.started(command.generation);
+            self.show_caption(Some(text));
             // #633: what is kept of a reply never names the viewer.
             // It stays known until the whole reply was heard, however long it is.
             let text = &self.without_viewer_name(&command.event_id, text);
@@ -6340,6 +6356,49 @@ where
                 text
             };
             self.session_log_phrase(&command.event_id, generated, logged, repeat, command.at_ms);
+        }
+    }
+
+    fn show_caption(&mut self, text: Option<&str>) {
+        if let Err(error) = self.avatar.caption(text) {
+            self.health.avatar_error = Some(error.to_string());
+        }
+    }
+
+    /// The rest of a reply was cut in the gap between two phrases: nothing was
+    /// playing, so the finished phrase's caption must not linger into the
+    /// interruption. The caption of speech that keeps playing stays.
+    fn drop_lingering_caption(&mut self, at_ms: u64) {
+        let ended = self.caption.generation().is_some_and(|generation| {
+            !command_not_cancelled(self.performer.scheduler(), generation, at_ms)
+        });
+        if ended && self.caption.take() {
+            self.show_caption(None);
+        }
+    }
+
+    /// Take the caption down once its speech is over: at once when it was cut
+    /// short or muted, after a short linger when it was spoken to the end.
+    fn service_caption(&mut self, now_ms: u64) {
+        let Some(generation) = self.caption.generation() else {
+            return;
+        };
+        let scheduler = self.performer.scheduler();
+        let speech = if self.security.is_muted() {
+            caption::Speech::Cut
+        } else if command_not_cancelled(scheduler, generation, now_ms) {
+            caption::Speech::Live
+        } else if scheduler.live_item_by_generation(generation).is_some()
+            || scheduler.history().any(|entry| {
+                entry.item.plan.generation == generation && entry.item.status == Status::Cancelled
+            })
+        {
+            caption::Speech::Cut
+        } else {
+            caption::Speech::Finished
+        };
+        if self.caption.should_clear(speech, now_ms) {
+            self.show_caption(None);
         }
     }
 
@@ -6612,6 +6671,9 @@ where
         // Every reset path funnels here: no settle step may outlive it (#447).
         if let Some(settle) = self.face_settle.as_mut() {
             settle.clear();
+        }
+        if self.caption.take() {
+            self.show_caption(None);
         }
         if let Some(lane) = self.chat_burst.as_mut() {
             lane.clear_ack();

@@ -238,7 +238,30 @@ try {
   await run("viseme aa", cmd("viseme", { viseme: "aa", weight: 0.8 }), (s) => near(s.visemes.aa, 0.8));
   await run("viseme ih replaces aa", cmd("viseme", { viseme: "ih", weight: 0.5 }), (s) => near(s.visemes.ih, 0.5) && near(s.visemes.aa, 0));
   await run("viseme neutral", cmd("viseme", { viseme: "neutral", weight: 0 }), (s) => Object.values(s.visemes).every((v) => near(v, 0)));
+  // The spoken line over the avatar: plain text (never markup), inside the
+  // frame, one line per phrase, gone when the host clears it.
+  const caption = page.locator("#caption");
+  const captionIs = async (what, text) => {
+    await hostSend(`caption ${text}`);
+    // The host sends a caption as state, a moment after it answers here.
+    await until(async () => (await caption.textContent()) === text, what);
+    check(what, (await caption.isVisible()) === (text !== ""));
+    await until(ackedAll, `${what} acked`);
+  };
+  await captionIs("caption shows the text as text", "こんにちは！<b>今日</b>も配信に来てくれてありがとう。");
+  check("caption markup is not interpreted", (await caption.locator("b").count()) === 0);
+  writeFileSync(join(outDir, "caption.png"), await page.screenshot({ omitBackground: true }));
+  await captionIs("the longest caption is shown", "とても長い返事です。".repeat(40));
+  for (const [width, height] of [[540, 960], [1280, 720]]) {
+    await page.setViewportSize({ width, height });
+    const box = await caption.boundingBox();
+    check(`the longest caption stays in the lower half at ${width}x${height}`, box.x >= 0 && box.x + box.width <= width && box.y > height / 2 && box.y + box.height <= height, JSON.stringify(box));
+    writeFileSync(join(outDir, `caption-long-${width}.png`), await page.screenshot({ omitBackground: true }));
+  }
+  await captionIs("an empty caption hides the box", "");
+  await captionIs("caption before reset", "リセット前");
   await run("reset", cmd("reset"), allZero);
+  check("reset clears the caption", !(await caption.isVisible()));
   const seqHealth = await health();
   check("no rejects, strays or protocol errors", Object.keys(seqHealth.rejected).length === 0 && seqHealth.stray_acks === 0 && seqHealth.protocol_errors === 0, JSON.stringify(seqHealth));
 
@@ -342,6 +365,7 @@ try {
   await run("2D expression", cmd("expression", { preset: "surprise", intensity: 1 }), (s) => s.parameters.browY > 0.8);
   await run("2D vowel", cmd("viseme", { viseme: "oh", weight: 0.8 }), (s) => near(s.parameters.mouthOpen, 0.6) && near(s.parameters.mouthForm, 0.48));
   await run("2D gaze", cmd("gaze", { target: "away" }), (s) => s.parameters.gazeX > 0.9);
+  await captionIs("2D avatar shows the caption", "2Dでも字幕");
   await run("2D reset", cmd("reset"), (s) => s.parameters.mouthOpen === 0 && s.parameters.browY === 0 && Math.abs(s.parameters.gazeX) < 0.1);
 
   // 6. Real Inochi2D puppet through the same host; idle is disabled for
@@ -365,6 +389,7 @@ try {
   writeFileSync(join(outDir, "inochi-speaking.png"), await page.screenshot({omitBackground:true}));
   await run("Inochi2D gaze", cmd("gaze", {target:"away"}), s => s.parameters["Eye:: Left:: Move"][0] > 0.9);
   await run("Inochi2D gesture", cmd("gesture", {preset:"nod",amplitude:1}), s => Math.abs(s.parameters["Head:: Yaw-Pitch"][1] - 10/90) > 0.05);
+  await captionIs("Inochi2D avatar shows the caption", "Inochi2Dでも字幕");
   await run("Inochi2D reset", cmd("reset"), s =>
     s.parameters["Mouth:: Shape"][1] === 1 && s.parameters["Brow:: Left:: Lift"][0] === 0 &&
     s.parameters["Eye:: Left:: Move"][0] === 0 && s.parameters["Head:: Yaw-Pitch"][1] === 0);

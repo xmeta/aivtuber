@@ -9,6 +9,14 @@
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; }
   canvas { display: block; background: transparent; }
   #mesh-avatar { width: 100%; height: 100%; }
+  #caption {
+    position: fixed; z-index: 1; bottom: 4%; left: 50%; transform: translateX(-50%); pointer-events: none;
+    box-sizing: border-box; width: max-content; max-width: 90%; padding: .35em .8em; border-radius: .4em;
+    background: rgba(16, 20, 30, .72); color: #fff; text-align: center; text-wrap: balance;
+    overflow-wrap: anywhere; line-break: strict; word-break: auto-phrase;
+    font: 700 calc(min(5.2vh, 4.6vw) * var(--caption-scale, 1))/1.45 "Noto Sans JP", "Yu Gothic UI", Meiryo, "Hiragino Sans", system-ui, sans-serif;
+  }
+  #caption[hidden] { display: none; }
   .framing-canvas { cursor: grab; touch-action: none; }
   .framing-canvas.dragging { cursor: grabbing; }
   .framing-canvas:focus-visible { outline: 3px solid #337bd4; outline-offset: -3px; }

@@ -559,12 +559,14 @@ struct Session {
     ready: bool,
     seq: u64,
     in_flight: VecDeque<u64>,
+    /// Caption revision this page already reflects.
+    caption_revision: u64,
 }
 
 fn run_session(shared: &Arc<Shared>, mut ws: WebSocket<TcpStream>, revision: u64) {
     let _ = ws.get_mut().set_read_timeout(Some(POLL));
     let _ = ws.get_mut().set_write_timeout(Some(Duration::from_secs(1)));
-    {
+    let caption_revision = {
         let mut inner = shared.lock();
         // Anything queued belongs to a previous connection/epoch: never replay.
         inner.purge(DropReason::StaleEpoch);
@@ -575,13 +577,15 @@ fn run_session(shared: &Arc<Shared>, mut ws: WebSocket<TcpStream>, revision: u64
             inner.health.reconnects += 1;
         }
         inner.sessions_seen += 1;
-    }
+        inner.caption_revision
+    };
     let mut session = Session {
         revision,
         epoch: None,
         ready: false,
         seq: 0,
         in_flight: VecDeque::new(),
+        caption_revision,
     };
     while !shared.shutdown.load(Ordering::SeqCst) && shared.lock().selection_revision == revision {
         match ws.read() {
@@ -722,7 +726,8 @@ fn send(
     Ok(())
 }
 
-/// Sends queued commands, dropping the ones whose window has passed.
+/// Sends queued commands, dropping the ones whose window has passed, then the
+/// caption if it changed (after the queue, so a queued reset cannot erase it).
 fn pump(shared: &Shared, ws: &mut WebSocket<TcpStream>, session: &mut Session) -> Result<(), ()> {
     loop {
         let next = {
@@ -736,6 +741,16 @@ fn pump(shared: &Shared, ws: &mut WebSocket<TcpStream>, session: &mut Session) -
             }
             inner.health.state = LocalAvatarState::Ready;
             match inner.queue.pop_front() {
+                None if inner.caption_revision != session.caption_revision => {
+                    session.caption_revision = inner.caption_revision;
+                    WireCommand::Caption {
+                        text: if inner.captions_enabled {
+                            inner.caption.clone()
+                        } else {
+                            String::new()
+                        },
+                    }
+                }
                 None => return Ok(()),
                 Some(queued) if queued.enqueued.elapsed() > shared.config.max_command_age => {
                     inner.drop_one(DropReason::Expired);

@@ -2078,6 +2078,8 @@ export interface AvatarState {
   max_models: number;
   max_upload_bytes: number;
   renderer_model: string | null;
+  /** Subtitles on the avatar page (#631); absent from an app without them. */
+  captions?: boolean;
   last_error: string | null;
   save_error: string | null;
 }
@@ -2188,6 +2190,7 @@ export function parseAvatarState(value: unknown): AvatarState | null {
   const saveError = optText(v.save_error, 400);
   if (credit === undefined || lastError === undefined || saveError === undefined) return null;
   if (!count(v.max_models) || v.max_models > 64 || !count(v.max_upload_bytes)) return null;
+  if (v.captions !== undefined && typeof v.captions !== "boolean") return null;
   let sample: AvatarModel | null = null;
   if (v.sample !== null) {
     sample = parseAvatarModel(v.sample);
@@ -2228,9 +2231,21 @@ export function parseAvatarState(value: unknown): AvatarState | null {
     max_models: v.max_models,
     max_upload_bytes: v.max_upload_bytes,
     renderer_model: (v.renderer_model as string | null) ?? null,
+    ...(v.captions === undefined ? {} : { captions: v.captions }),
     last_error: lastError,
     save_error: saveError,
   };
+}
+
+/** The line shown after the subtitle switch (#631); the host's own text is only a short tail. */
+export function captionsResultText(enabled: boolean, ok: boolean, detail: unknown, status: number): string {
+  const raw = typeof detail === "string" ? bounded(detail) : "";
+  if (ok && status === 200) {
+    // The app appends the reason in brackets when the choice could not be saved.
+    const saved = raw.includes("(") ? "(保存できなかったため、次回の起動で元に戻ります)" : "";
+    return `${enabled ? "字幕を表示します" : "字幕を消しました"}${saved}`;
+  }
+  return `字幕を切り替えできませんでした${raw === "" ? ` (${status})` : `: ${raw}`}`;
 }
 
 /** Why a file cannot be sent, or `ok`. The app checks everything again. */

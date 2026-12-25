@@ -1099,6 +1099,108 @@ fn a_gapless_output_gets_the_continuation_one_lookahead_early_and_started_stays_
     assert_eq!(started_replies[0].text, format!("{PHRASE_A}{PHRASE_B}"));
 }
 
+fn captioned_rig() -> (Rig, Arc<Mutex<Vec<String>>>) {
+    let (mut rig, _audio) = queueing_rig(true);
+    let avatar = RecordingAvatar::default();
+    let captions = Arc::clone(&avatar.captions);
+    rig.app.avatar = Box::new(avatar);
+    submit(&mut rig, 30, 0);
+    wait_until(&mut rig, 0, |rig| phrase_items(rig).len() == 2);
+    (rig, captions)
+}
+
+#[test]
+fn the_caption_follows_the_phrase_being_spoken_and_comes_down_after_the_last_one() {
+    let (mut rig, captions) = captioned_rig();
+    let a_ms = duration_of(PHRASE_A);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A]);
+    // Phrase 2 is already in the backend, but it is not being spoken yet.
+    rig.app.tick(a_ms - AUDIO_LOOKAHEAD_MS);
+    assert_eq!(audio_count(&rig), 2);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A]);
+    rig.app.tick(a_ms);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A, PHRASE_B]);
+
+    let mut now = a_ms;
+    while captions.lock().unwrap().last().unwrap() != "" {
+        now += 50;
+        assert!(now < 120_000, "the caption never came down");
+        rig.app.tick(now);
+    }
+    let last_end = rig.app.performer.scheduler().last_terminal_at().unwrap();
+    assert!(
+        now >= last_end + crate::caption::CAPTION_LINGER_MS,
+        "cleared at {now}, speech ended at {last_end}"
+    );
+    assert!(
+        now <= last_end + crate::caption::CAPTION_LINGER_MS + 100,
+        "cleared at {now}, speech ended at {last_end}"
+    );
+    let shown = captions.lock().unwrap().clone();
+    assert_eq!(shown.iter().filter(|text| text.is_empty()).count(), 1);
+    rig.app.tick(now + 10_000);
+    assert_eq!(captions.lock().unwrap().len(), shown.len(), "cleared once");
+}
+
+#[test]
+fn an_operator_stop_takes_the_caption_down_at_once() {
+    let (mut rig, captions) = captioned_rig();
+    let a_ms = duration_of(PHRASE_A);
+    rig.app.tick(a_ms - AUDIO_LOOKAHEAD_MS);
+    rig.app
+        .handle_control_reporting(&stop_command(), a_ms - AUDIO_LOOKAHEAD_MS + 10)
+        .expect("operator stop");
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A, ""]);
+    rig.app.tick(a_ms + 100);
+    assert_eq!(
+        *captions.lock().unwrap(),
+        [PHRASE_A, ""],
+        "the queued-ahead phrase never gets a caption"
+    );
+}
+
+#[test]
+fn a_barge_in_takes_the_caption_down_even_in_the_gap_between_phrases() {
+    let mut tts = PhraseTts::new();
+    tts.block_on_call = Some(1);
+    let mut rig = rig_with(phrased(), &three_phrase_reply(), tts);
+    rig.app = initiative_tests::with_voice_floor(rig.app)
+        .with_barge_in(BargeInConfig::default())
+        .expect("barge-in");
+    let avatar = RecordingAvatar::default();
+    let captions = Arc::clone(&avatar.captions);
+    rig.app.avatar = Box::new(avatar);
+    submit(&mut rig, 30, 0);
+    wait_until(&mut rig, 0, |rig| {
+        audio_count(rig) == 1 && rig.tts_calls.load(Ordering::SeqCst) == 2
+    });
+
+    // The user starts talking near the end of phrase 1, which then finishes
+    // while phrase 2 is still being synthesized: nothing is playing.
+    let a_ms = duration_of(PHRASE_A);
+    initiative_tests::voice_starts(&mut rig.app, a_ms - 200);
+    rig.app.tick(a_ms + 10);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A]);
+    let at_ms = a_ms + 250;
+    rig.app.note_speech_feed_heartbeat(at_ms);
+    let record = rig.app.service_barge_in(at_ms).expect("barge-in");
+    assert_eq!(record.cancelled_playing, 0);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A, ""]);
+    rig.release.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn an_interrupted_reply_loses_its_caption_without_a_linger() {
+    let (mut rig, captions) = captioned_rig();
+    rig.app.tick(100);
+    rig.app
+        .performer
+        .scheduler_mut()
+        .stop_all_for(200, aivtuber_domain::SpeechCancelReason::Shutdown);
+    rig.app.tick(200);
+    assert_eq!(*captions.lock().unwrap(), [PHRASE_A, ""]);
+}
+
 #[test]
 fn an_output_without_gapless_queueing_keeps_the_hand_over_at_the_logical_start() {
     let (mut rig, _audio) = queueing_rig(false);
@@ -1478,4 +1580,26 @@ fn a_chat_reply_that_repeats_is_committed_and_only_counted() {
     let status = rig.app.repeat_status();
     assert_eq!(status.suppressed_repeat, 0);
     assert_eq!(status.by_origin[0], ("chat_reply".to_owned(), 2, 1, 0));
+}
+
+#[test]
+fn speech_in_the_gap_of_an_initiative_takes_its_caption_down_at_once() {
+    let (units, _summary) = make_units(&chat_event(30));
+    let mut rig = rig_with(phrased(), "unused", PhraseTts::new());
+    let avatar = RecordingAvatar::default();
+    let captions = Arc::clone(&avatar.captions);
+    rig.app.avatar = Box::new(avatar);
+    let event = with_pending_initiative(&mut rig);
+    let _token = register_run(&mut rig, &event);
+    let first = units.into_iter().next().unwrap();
+    let text = first.display_text().to_owned();
+    send(&rig, message(first, allow(&text)));
+    rig.app.tick(45_000);
+    // Phrase one is over and phrase two has not arrived: nothing is scheduled.
+    let gap = 45_000 + duration_of(&text) + 100;
+    rig.app.tick(gap);
+    assert_eq!(*captions.lock().unwrap(), [text.as_str()]);
+    rig.app
+        .note_content_arrival(aivtuber_domain::EventKind::SpeechInput, gap + 10);
+    assert_eq!(*captions.lock().unwrap(), [text.as_str(), ""]);
 }

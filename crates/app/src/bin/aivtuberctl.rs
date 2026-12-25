@@ -432,6 +432,11 @@ enum AvatarCommand {
     },
     /// Drop the model uploaded in the panel without using it.
     Discard,
+    /// Show what is being said as subtitles on the avatar page, or not.
+    Captions {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
 }
 
 /// The `avatar.*` argument for an avatar subcommand: the model id as typed;
@@ -441,6 +446,7 @@ fn avatar_argument(action: &AvatarCommand) -> Option<String> {
         AvatarCommand::Select { id }
         | AvatarCommand::Delete { id }
         | AvatarCommand::Confirm { id } => Some(id.clone()),
+        AvatarCommand::Captions { state } => Some(state.clone()),
         AvatarCommand::Status | AvatarCommand::Discard => None,
     }
 }
@@ -584,8 +590,9 @@ fn voice_patch(action: &VoiceCommand) -> Option<String> {
 /// them can act as terminal control.
 fn print_avatar_status(avatar: &aivtuber_app::AvatarStatus) {
     println!(
-        "avatar active={} page_shows={} max_models={} credit={:?} last_error={:?} save_error={:?}",
+        "avatar active={} captions={} page_shows={} max_models={} credit={:?} last_error={:?} save_error={:?}",
         avatar.active,
+        if avatar.captions { "on" } else { "off" },
         avatar.renderer_model.as_deref().unwrap_or("-"),
         avatar.max_models,
         avatar.credit,
@@ -687,6 +694,7 @@ fn action_name(command: &Command) -> &'static str {
             AvatarCommand::Delete { .. } => "avatar.delete",
             AvatarCommand::Confirm { .. } => "avatar.confirm",
             AvatarCommand::Discard => "avatar.discard",
+            AvatarCommand::Captions { .. } => "avatar.captions",
         },
         Command::Ingress { action } => match action {
             IngressCommand::Connect { .. } => "ingress.connect",
@@ -1712,6 +1720,11 @@ mod tests {
                 Some(hash.as_str()),
             ),
             (vec!["avatar", "discard"], "avatar.discard", None),
+            (
+                vec!["avatar", "captions", "off"],
+                "avatar.captions",
+                Some("off"),
+            ),
             (vec!["avatar", "status"], "status", None),
         ] {
             let command = parse(&args);

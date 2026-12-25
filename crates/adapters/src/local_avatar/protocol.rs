@@ -14,6 +14,25 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Upper bound for one frame in either direction.
 pub const MAX_FRAME_BYTES: usize = 4096;
 const MAX_ID_LEN: usize = 64;
+/// Longest caption in characters. Even when every one is a 4-byte character
+/// or an escaped one the frame stays under [`MAX_FRAME_BYTES`].
+pub const MAX_CAPTION_CHARS: usize = 400;
+
+/// `text` as one caption: control characters and runs of whitespace become
+/// single spaces, and a text over [`MAX_CAPTION_CHARS`] is cut and marked.
+pub fn caption_text(text: &str) -> String {
+    let flat = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.chars().count() <= MAX_CAPTION_CHARS {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(MAX_CAPTION_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -65,10 +84,25 @@ impl GazeTarget {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WireCommand {
-    Expression { preset: String, intensity: f64 },
-    Gesture { preset: String, amplitude: f64 },
-    Gaze { target: GazeTarget },
-    Viseme { viseme: Viseme, weight: f64 },
+    Expression {
+        preset: String,
+        intensity: f64,
+    },
+    Gesture {
+        preset: String,
+        amplitude: f64,
+    },
+    Gaze {
+        target: GazeTarget,
+    },
+    Viseme {
+        viseme: Viseme,
+        weight: f64,
+    },
+    /// The text being spoken now; empty clears it. Display data only.
+    Caption {
+        text: String,
+    },
     Reset {},
 }
 
@@ -80,6 +114,7 @@ impl WireCommand {
             Self::Gesture { .. } => "gesture",
             Self::Gaze { .. } => "gaze",
             Self::Viseme { .. } => "viseme",
+            Self::Caption { .. } => "caption",
             Self::Reset {} => "reset",
         }
     }
@@ -95,6 +130,15 @@ impl WireCommand {
                 ("amplitude", *amplitude, 2.0)
             }
             Self::Viseme { weight, .. } => ("weight", *weight, 1.0),
+            Self::Caption { text } => {
+                return if text.chars().count() <= MAX_CAPTION_CHARS
+                    && !text.chars().any(char::is_control)
+                {
+                    Ok(())
+                } else {
+                    Err(ProtocolError::InvalidField("text"))
+                };
+            }
             Self::Gaze { .. } | Self::Reset {} => return Ok(()),
         };
         if value.is_finite() && (0.0..=max).contains(&value) {

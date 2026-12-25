@@ -7,6 +7,8 @@
 export const PROTOCOL_VERSION = 1;
 /// Same bound as the host: one frame in either direction.
 export const MAX_FRAME_BYTES = 4096;
+/// Same bound as the host, in characters (code points).
+export const MAX_CAPTION_CHARS = 400;
 
 export type Viseme = "aa" | "ih" | "ou" | "ee" | "oh" | "neutral";
 export const VISEMES: readonly Viseme[] = ["aa", "ih", "ou", "ee", "oh", "neutral"];
@@ -27,6 +29,7 @@ export type WireCommand =
   | { op: "gesture"; preset: string; amplitude: number }
   | { op: "gaze"; target: GazeTarget }
   | { op: "viseme"; viseme: Viseme; weight: number }
+  | { op: "caption"; text: string }
   | { op: "reset" };
 
 export interface HostFrame {
@@ -75,6 +78,7 @@ function decodeCommand(raw: unknown): WireCommand | null {
     gesture: ["op", "preset", "amplitude"],
     gaze: ["op", "target"],
     viseme: ["op", "viseme", "weight"],
+    caption: ["op", "text"],
     reset: ["op"],
   };
   const allowed = fields[raw["op"]];
@@ -108,6 +112,12 @@ function decodeCommand(raw: unknown): WireCommand | null {
         ? { op: "viseme", viseme: raw["viseme"] as Viseme, weight }
         : null;
     }
+    case "caption": {
+      const text = raw["text"];
+      return typeof text === "string" && [...text].length <= MAX_CAPTION_CHARS && !/\p{Cc}/u.test(text)
+        ? { op: "caption", text }
+        : null;
+    }
     case "reset":
       return { op: "reset" };
     default:
@@ -138,7 +148,7 @@ export function decodeHostFrame(text: string): Decoded {
   const cmd = decodeCommand(raw["cmd"]);
   if (cmd === null) {
     const op = isRecord(raw["cmd"]) ? raw["cmd"]["op"] : undefined;
-    const known = ["expression", "gesture", "gaze", "viseme", "reset"].includes(op as string);
+    const known = ["expression", "gesture", "gaze", "viseme", "caption", "reset"].includes(op as string);
     return { kind: "invalid", epoch, seq, reason: known ? "invalid_argument" : "other" };
   }
   return { kind: "frame", frame: { v: PROTOCOL_VERSION, epoch, seq, cmd } };

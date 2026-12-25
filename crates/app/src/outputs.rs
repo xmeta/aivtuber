@@ -340,6 +340,18 @@ impl AvatarOutput for LocalAvatarOutput {
         let _ = self.handle.enqueue(wire);
         Ok(())
     }
+
+    fn caption(&mut self, text: Option<&str>) -> Result<(), EngineError> {
+        authorize_avatar_action(
+            &self.authority,
+            AvatarAction {
+                action: "avatar.local:caption".to_owned(),
+                parameters: BTreeMap::new(),
+            },
+        )?;
+        self.handle.set_caption(text);
+        Ok(())
+    }
 }
 
 /// The PuruPuru OBS API accepts face direction and a scalar mouth level.
